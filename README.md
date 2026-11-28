@@ -109,6 +109,8 @@ Per camera:
 | `go2rtc_url` | — | Basis-URL van go2rtc, zie hierboven |
 | `live_modes` | `[webrtc, mse]` | Volgorde waarin go2rtc-methodes geprobeerd worden |
 | `live_provider` | `auto` | Standaard voor alle camera's: `auto`, `ha` of `go2rtc` |
+| `grid_live` | `false` | Overzicht: echte HA-streams i.p.v. snelle snapshots (go2rtc-camera's zijn altijd live) |
+| `snapshot_interval` | `3` | Seconden tussen snapshots in het overzicht |
 | `use_history` | `true` | Detectiesensoren en recorder-history gebruiken voor lopende events en events voorbij de limiet |
 | `recording_window` | `10` | Lengte van één opnamesegment (minuten) |
 | `clip_padding` | `3` | Seconden extra beeld voor en na een gebeurtenis |
@@ -120,6 +122,8 @@ Per camera:
 Detectietypes voor `default_filters`: `person`, `vehicle`, `plate`, `animal`, `package`, `face`, `ring`, `audio`, `motion`.
 
 ## Goed om te weten
+
+- **Overzicht en HA-streams.** Camera's zónder go2rtc-stream tonen in het overzicht standaard elke 3 s een verse snapshot, i.p.v. 4+ zware streams tegelijk. Echt live in het overzicht: geef `grid_stream` (go2rtc) op of zet `grid_live: true`. In de hoofdweergave valt de kaart na 12 s terug op snapshots (oranje label SNAPSHOT) als de HA-stream niet start.
 
 - **Scrubben.** HA streamt de video van Protect zonder ondersteuning voor HTTP-ranges, dus een browser kan er niet in zoeken. Daarom downloadt de kaart korte clips eerst helemaal (met een voortgangsbalk). Daarna werkt de scrubber volledig, net als bij Frigate. Bij opnames vraagt elke sprong (tijdlijn, ±30 s, scrubbalk) een nieuw segment aan Protect, beginnend op dat moment.
 - **Limiet van 1000 events per dag.** De mediabron van de integratie haalt per dag maximaal 1000 events op, over álle camera's samen en de oudste eerst. Bij een drukke dag mis je daardoor alles vanaf een bepaald tijdstip. De kaart vult dat aan met de recorder-history van de detectiesensoren (persoon/voertuig/dier/beweging/deurbel). Die events hebben een snapshot op het moment van de detectie als miniatuur, in plaats van de echte Protect-thumbnail. Wil je overal echte thumbnails, verhoog dan **"Maximum number of events to load"** in de opties van de integratie (max. 10000). De galerij toont een melding als dit gebeurt.

@@ -20,7 +20,7 @@ import './thumb';
 import './live';
 import './editor';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const HOUR = 3_600_000;
 
 type Media = 'live' | 'clip' | 'recording';
@@ -66,7 +66,8 @@ export class UnifiProtectCard extends LitElement {
     _rate: { state: true },
     _showTimeline: { state: true },
     _allLanes: { state: true },
-    _now: { state: true },
+    _galleryLimit: { state: true },
+    _carouselLimit: { state: true },
     _fullscreen: { state: true },
   };
 
@@ -101,6 +102,11 @@ export class UnifiProtectCard extends LitElement {
   private _allLanes = false;
   private _now = Date.now();
   private _fullscreen = false;
+  private _galleryLimit = 120;
+  private _carouselLimit = 60;
+  private _evCache = new Map<string, ProtectEvent[]>();
+  private _evCacheVer = '';
+  private _fmtCache = new Map<string, Intl.DateTimeFormat>();
 
   private _blobUrl?: string;
   private _abort?: AbortController;
@@ -211,7 +217,12 @@ export class UnifiProtectCard extends LitElement {
     super.connectedCallback();
     this._startRefresh();
     this._tickTimer = window.setInterval(() => {
-      if (!document.hidden) this._now = Date.now();
+      if (document.hidden) return;
+      // only the timeline needs the clock; don't re-render the whole card for it
+      this._now = Date.now();
+      const tl = this._timeline();
+      if (tl) tl.now = this._now;
+      if (this._api.hasOngoing()) this.requestUpdate();
     }, 3000);
     this._ro = new ResizeObserver((e) => {
       const w = e[0]?.contentRect.width;
@@ -313,6 +324,8 @@ export class UnifiProtectCard extends LitElement {
       const h = document.createElement('upc-ha-live') as UpcHaLive;
       h.entity = grid ? opts.grid_entity ?? entity : entity;
       h.fit = grid ? 'cover' : 'contain';
+      h.mode = grid && !this._config.grid_live ? 'snapshot' : 'stream';
+      h.interval = this._config.snapshot_interval ?? 3;
       h.hass = this._hass;
       el = h;
     }
@@ -338,7 +351,7 @@ export class UnifiProtectCard extends LitElement {
             const id = (e.target as HTMLElement).dataset.sentinel!;
             if (e.isIntersecting) {
               this._sentinelVisible.add(id);
-              this._loadOlder();
+              this._onSentinel(id);
             } else this._sentinelVisible.delete(id);
           }
         },
@@ -348,6 +361,22 @@ export class UnifiProtectCard extends LitElement {
     this._io.disconnect();
     this._sentinelVisible.clear();
     this.renderRoot.querySelectorAll('[data-sentinel]').forEach((el) => this._io!.observe(el));
+  }
+
+  /** First reveal more of what is already loaded, then fetch older days. */
+  private _onSentinel(id: string): void {
+    if (id === 'gallery' && this._cameraEvents(this._galleryCam).length > this._galleryLimit) {
+      this._galleryLimit += 120;
+      return;
+    }
+    if (id === 'carousel') {
+      const scope = this._view === 'overview' ? 'all' : this._camera;
+      if (this._cameraEvents(scope).length > this._carouselLimit) {
+        this._carouselLimit += 60;
+        return;
+      }
+    }
+    this._loadOlder();
   }
 
   private async _loadOlder(): Promise<void> {
@@ -362,7 +391,9 @@ export class UnifiProtectCard extends LitElement {
       this._loadingOlder = false;
     }
     await this.updateComplete;
-    if (this._sentinelVisible.size && !this._endReached) setTimeout(() => this._loadOlder(), 50);
+    if (this._sentinelVisible.size && !this._endReached) {
+      setTimeout(() => this._sentinelVisible.forEach((id) => this._onSentinel(id)), 150);
+    }
   }
 
   // ---- data helpers -------------------------------------------------------
@@ -374,8 +405,19 @@ export class UnifiProtectCard extends LitElement {
   private _passesFilter = (e: ProtectEvent): boolean =>
     this._filters.size === 0 || e.kinds.some((k) => this._filters.has(k));
 
+  /** Sorted + filtered events, memoized per data version / filter / scope. */
   private _cameraEvents(entity: string | 'all'): ProtectEvent[] {
-    return this._api.sortedEvents((e) => (entity === 'all' || e.camera === entity) && this._passesFilter(e));
+    const ver = `${this._api.version}|${this._api.hasOngoing() ? Math.floor(Date.now() / 5000) : 0}|${[...this._filters].join(',')}`;
+    if (ver !== this._evCacheVer) {
+      this._evCache.clear();
+      this._evCacheVer = ver;
+    }
+    let list = this._evCache.get(entity);
+    if (!list) {
+      list = this._api.sortedEvents((e) => (entity === 'all' || e.camera === entity) && this._passesFilter(e));
+      this._evCache.set(entity, list);
+    }
+    return list;
   }
 
   private _camName(entity: string): string {
@@ -388,7 +430,13 @@ export class UnifiProtectCard extends LitElement {
 
   private _fmt(ms: number, opts: Intl.DateTimeFormatOptions): string {
     const tz = this._hass?.locale?.time_zone === 'server' ? this._hass.config.time_zone : undefined;
-    return new Intl.DateTimeFormat(this._i18n.lang, { ...opts, timeZone: tz }).format(ms);
+    const key = `${this._i18n.lang}|${tz}|${JSON.stringify(opts)}`;
+    let f = this._fmtCache.get(key);
+    if (!f) {
+      f = new Intl.DateTimeFormat(this._i18n.lang, { ...opts, timeZone: tz });
+      this._fmtCache.set(key, f);
+    }
+    return f.format(ms);
   }
 
   private _time(ms: number, seconds = false): string {
@@ -624,7 +672,13 @@ export class UnifiProtectCard extends LitElement {
     if (next) this._playEvent(next, list);
   }
 
+  private _resetLimits(): void {
+    this._galleryLimit = 120;
+    this._carouselLimit = 60;
+  }
+
   private _toggleFilter(k: EventKind): void {
+    this._resetLimits();
     const f = new Set(this._filters);
     if (f.has(k)) f.delete(k);
     else f.add(k);
@@ -912,9 +966,9 @@ export class UnifiProtectCard extends LitElement {
         }}
       >
         ${this._ready && cam && !cam.protectId ? html`<div class="empty">${t.not_mapped}</div>` : nothing}
-        ${events.slice(0, 400).map((ev) => this._renderTile(ev, events, true, scope === 'all'))}
+        ${events.slice(0, this._carouselLimit).map((ev) => this._renderTile(ev, events, true, scope === 'all'))}
         ${this._ready && !events.length && !this._loadingOlder ? html`<div class="empty">${t.no_events}</div>` : nothing}
-        ${!this._endReached && events.length < 400
+        ${!this._endReached || events.length > this._carouselLimit
           ? html`<div class="sentinel h" data-sentinel="carousel">${this._loadingOlder ? html`<div class="spinner small"></div>` : nothing}</div>`
           : nothing}
       </div>
@@ -952,11 +1006,17 @@ export class UnifiProtectCard extends LitElement {
       <div class="filters">
         ${cams.length > 1
           ? html`<div class="chips">
-              <button class="chip ${this._galleryCam === 'all' ? 'on' : ''}" @click=${() => (this._galleryCam = 'all')}>
+              <button class="chip ${this._galleryCam === 'all' ? 'on' : ''}" @click=${() => {
+                this._galleryCam = 'all';
+                this._resetLimits();
+              }}>
                 <ha-icon icon="mdi:cctv"></ha-icon>${t.all_cameras}
               </button>
               ${cams.map(
-                (c) => html`<button class="chip ${this._galleryCam === c ? 'on' : ''}" @click=${() => (this._galleryCam = c)}>
+                (c) => html`<button class="chip ${this._galleryCam === c ? 'on' : ''}" @click=${() => {
+                  this._galleryCam = c;
+                  this._resetLimits();
+                }}>
                   <i style="background:${this._cam(c)?.color}"></i>${this._camName(c)}
                 </button>`,
               )}
@@ -976,12 +1036,17 @@ export class UnifiProtectCard extends LitElement {
   private _renderGallery() {
     const t = this._i18n;
     const events = this._cameraEvents(this._galleryCam);
-    const groups: { label: string; items: ProtectEvent[] }[] = [];
-    let lastKey = '';
+    const counts = new Map<string, number>();
     for (const ev of events) {
+      const k = dayKeyStr(dayKeyOf(ev.start, this._api.tz));
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const groups: { label: string; total: number; items: ProtectEvent[] }[] = [];
+    let lastKey = '';
+    for (const ev of events.slice(0, this._galleryLimit)) {
       const key = dayKeyStr(dayKeyOf(ev.start, this._api.tz));
       if (key !== lastKey) {
-        groups.push({ label: this._dayLabel(ev.start), items: [] });
+        groups.push({ label: this._dayLabel(ev.start), total: counts.get(key) ?? 0, items: [] });
         lastKey = key;
       }
       groups[groups.length - 1].items.push(ev);
@@ -993,12 +1058,12 @@ export class UnifiProtectCard extends LitElement {
         ${this._api.limitHit ? html`<div class="warn small"><ha-icon icon="mdi:information-outline"></ha-icon>${t.limit_hint}</div>` : nothing}
         ${groups.map(
           (g) => html`
-            <div class="day-head">${g.label}<span>${g.items.length}</span></div>
+            <div class="day-head">${g.label}<span>${g.total}</span></div>
             <div class="ggrid">${g.items.map((ev) => this._renderTile(ev, events, false, showCam))}</div>
           `,
         )}
         ${this._ready && !events.length && !this._loadingOlder ? html`<div class="empty big">${t.no_events}</div>` : nothing}
-        ${this._endReached
+        ${this._endReached && events.length <= this._galleryLimit
           ? html`<div class="end">${t.end_reached}</div>`
           : html`<div class="sentinel" data-sentinel="gallery">
               ${this._loadingOlder || !this._ready

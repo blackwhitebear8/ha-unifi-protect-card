@@ -31,32 +31,106 @@ function ensureCameraStream(hass: HomeAssistant, entity: string): Promise<boolea
   return streamReady;
 }
 
+function deepMedia(root: ParentNode, depth = 0): HTMLVideoElement | HTMLImageElement | null {
+  if (depth > 6) return null;
+  const m = root.querySelector('video, img') as HTMLVideoElement | HTMLImageElement | null;
+  if (m) return m;
+  for (const el of Array.from(root.querySelectorAll('*'))) {
+    if (el.shadowRoot) {
+      const r = deepMedia(el.shadowRoot, depth + 1);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
 export class UpcHaLive extends LitElement {
   static properties = {
     hass: { attribute: false },
     entity: { attribute: false },
     fit: { attribute: false },
+    mode: { attribute: false },
+    interval: { attribute: false },
     _ready: { state: true },
+    _fallback: { state: true },
+    _src: { state: true },
   };
 
   hass?: HomeAssistant;
   entity?: string;
   fit: 'contain' | 'cover' = 'contain';
+  /** stream = HA WebRTC/HLS via ha-camera-stream; snapshot = refreshing stills (light) */
+  mode: 'stream' | 'snapshot' = 'stream';
+  interval = 3;
   private _ready: boolean | undefined;
-  private _tick = 0;
+  private _fallback = false;
+  private _src?: string;
   private _timer?: number;
+  private _watchdog?: number;
+  private _loading = false;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this._snapshotMode) this._startSnapshots();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    clearInterval(this._timer);
+    clearTimeout(this._watchdog);
+    this._timer = undefined;
+  }
+
+  private get _snapshotMode(): boolean {
+    return this.mode === 'snapshot' || this._fallback || this._ready === false;
+  }
+
+  private _startSnapshots(): void {
+    if (this._timer) return;
+    const tick = () => {
+      if (document.hidden || this._loading || !this.isConnected) return;
+      const pic = this.entity ? (this.hass?.states[this.entity]?.attributes.entity_picture as string | undefined) : undefined;
+      if (!pic) return;
+      // preload, then swap: no flicker
+      const url = `${pic}${pic.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+      this._loading = true;
+      const img = new Image();
+      img.onload = () => {
+        this._loading = false;
+        this._src = url;
+      };
+      img.onerror = () => {
+        this._loading = false;
+      };
+      img.src = url;
+    };
+    tick();
+    this._timer = window.setInterval(tick, Math.max(1, this.interval) * 1000);
+  }
 
   protected willUpdate(): void {
+    if (this.mode === 'snapshot') {
+      this._startSnapshots();
+      return;
+    }
     if (this._ready === undefined && this.hass && this.entity) {
       this._ready = false;
       ensureCameraStream(this.hass, this.entity).then((ok) => {
         this._ready = ok;
         if (!ok) {
-          this._timer = window.setInterval(() => {
-            this._tick++;
-            this.requestUpdate();
-          }, 4000);
+          this._startSnapshots();
+          return;
         }
+        // safety net: if nothing is playing after 12s, fall back to snapshots
+        this._watchdog = window.setTimeout(() => {
+          const m = deepMedia(this.renderRoot);
+          const playing =
+            m instanceof HTMLVideoElement ? m.readyState >= 2 : m instanceof HTMLImageElement ? m.complete && m.naturalWidth > 0 : false;
+          if (!playing) {
+            this._fallback = true;
+            this._startSnapshots();
+          }
+        }, 12_000);
       });
     }
   }
@@ -70,29 +144,24 @@ export class UpcHaLive extends LitElement {
     return true;
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    clearInterval(this._timer);
-  }
-
   protected render() {
     const st = this.entity ? this.hass?.states[this.entity] : undefined;
-    if (!st || this._ready === undefined) return nothing;
-    if (this._ready) {
+    if (!st) return nothing;
+    if (!this._snapshotMode && this._ready) {
       return html`<ha-camera-stream
-        class=${this.fit}
-        .hass=${this.hass}
-        .stateObj=${st}
-        .muted=${true}
-        .controls=${false}
-        .allowExoPlayer=${true}
-        fit-mode=${this.fit}
-      ></ha-camera-stream>`;
+          class=${this.fit}
+          .hass=${this.hass}
+          .stateObj=${st}
+          .muted=${true}
+          .controls=${false}
+          .allowExoPlayer=${true}
+          fit-mode=${this.fit}
+        ></ha-camera-stream>
+        <span class="badge">HA</span>`;
     }
-    // fallback: refreshing snapshots
-    const pic = st.attributes.entity_picture as string | undefined;
-    if (!pic) return nothing;
-    return html`<img class=${this.fit} src=${`${pic}${pic.includes('?') ? '&' : '?'}_t=${this._tick}`} alt="" />`;
+    if (this.mode === 'stream' && this._ready === false && !this._src) return html`<div class="spin"></div>`;
+    return html`${this._src ? html`<img class=${this.fit} src=${this._src} alt="" />` : html`<div class="spin"></div>`}
+      ${this.mode === 'stream' ? html`<span class="badge warn">SNAPSHOT</span>` : nothing}`;
   }
 
   static styles = css`
@@ -122,6 +191,40 @@ export class UpcHaLive extends LitElement {
     }
     .cover {
       object-fit: cover;
+    }
+    .badge {
+      position: absolute;
+      right: 6px;
+      bottom: 6px;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.5);
+      color: rgba(255, 255, 255, 0.75);
+      pointer-events: none;
+    }
+    .badge.warn {
+      background: rgba(255, 152, 0, 0.85);
+      color: #000;
+    }
+    .spin {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 28px;
+      height: 28px;
+      margin: -14px 0 0 -14px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.2);
+      border-top-color: var(--primary-color, #03a9f4);
+      animation: s 0.9s linear infinite;
+    }
+    @keyframes s {
+      to {
+        transform: rotate(360deg);
+      }
     }
   `;
 }

@@ -86,6 +86,8 @@ export interface CardConfig {
   live_modes?: LiveMode[];
   live_provider?: 'auto' | 'ha' | 'go2rtc';
   use_history?: boolean; // supplement events with detection sensor history (default true)
+  grid_live?: boolean; // overview: real streams for HA cameras instead of refreshing snapshots
+  snapshot_interval?: number; // seconds between overview snapshots (default 3)
 }
 
 export type EventKind =

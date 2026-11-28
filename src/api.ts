@@ -288,6 +288,7 @@ export class ProtectApi {
   limitHit = false;
 
   private settled = new Set<string>();
+  private msLoaded = new Set<string>(); // camera|day keys loaded at least once
   private inflight = new Map<string, Promise<void>>();
   private history = new Map<string, Period[]>(); // day -> periods (all cameras)
   private liveOpen = new Map<string, Period>(); // entity -> currently active period
@@ -467,6 +468,7 @@ export class ProtectApi {
         if (ev) this.events.set(ev.id, ev);
       }
       if (/TRUNCATED/.test(res.title ?? '')) this.truncatedDays.add(key);
+      this.msLoaded.add(key);
       if (dayEnd(day, this.tz) < now - 5 * 60_000) this.settled.add(key);
       this.bump();
     })().finally(() => this.inflight.delete(key));
@@ -612,8 +614,17 @@ export class ProtectApi {
       perCam.set(cam, l);
     }
 
+    // Latest media-source event per day (all cameras share the per-day limit of the
+    // integration). Sensor periods are only turned into events *after* that point
+    // (= beyond the limit, or too recent for the media source) or when ongoing.
+    const dayCut = new Map<string, number>();
+    for (const e of ms) {
+      const k = dayKeyStr(dayKeyOf(e.start, this.tz));
+      if ((dayCut.get(k) ?? 0) < e.start) dayCut.set(k, e.start);
+    }
+
     const synth: ProtectEvent[] = [];
-    let limitHit = false;
+    const beyondPerDay = new Map<string, number>();
     for (const [camEntity, periods] of perCam) {
       const cam = this.camera(camEntity);
       if (!cam) continue;
@@ -635,16 +646,21 @@ export class ProtectApi {
         }
       }
       const camMs = byCam.get(camEntity) ?? [];
-      const lastMs = camMs.length ? camMs[camMs.length - 1].start : 0;
       for (const cl of clusters) {
-        if (!cl.ongoing && this.covered(camMs, cl.start, cl.end)) continue;
-        if (!cl.ongoing && camMs.length > 50 && cl.start > lastMs + 15 * 60_000 && dayKeyStr(dayKeyOf(cl.start, this.tz)) === dayKeyStr(dayKeyOf(lastMs, this.tz))) limitHit = true;
+        const day = dayKeyStr(dayKeyOf(cl.start, this.tz));
+        if (!cl.ongoing) {
+          const loaded = this.msLoaded.has(`${camEntity}|${day}`);
+          const cut = dayCut.get(day);
+          if (loaded && cut !== undefined && cl.start <= cut + 30_000) continue;
+          if (this.covered(camMs, cl.start, cl.end)) continue;
+          if (loaded && cut !== undefined && cl.start < now - 3 * 60_000) beyondPerDay.set(day, (beyondPerDay.get(day) ?? 0) + 1);
+        }
         const kinds = KIND_PRIORITY.filter((k) => cl.kinds.has(k));
         const list = kinds.length > 1 ? kinds.filter((k) => k !== 'motion') : kinds;
         const thumb =
           cl.eventId && cam.nvrId
             ? `/api/unifiprotect/thumbnail/${cam.nvrId}/${cl.eventId}?width=640&height=360`
-            : this.snapshotPath(cam, cl.ongoing ? now - 4000 : cl.start + Math.min(2500, (cl.end - cl.start) / 2), 640) ?? null;
+            : this.snapshotPath(cam, cl.ongoing ? now - 4000 : cl.start + Math.min(2500, (cl.end - cl.start) / 2), 360) ?? null;
         synth.push({
           id: `h:${camEntity}:${Math.round(cl.start / 1000)}`,
           nvrId: cam.nvrId ?? '',
@@ -660,6 +676,7 @@ export class ProtectApi {
         });
       }
     }
+    const limitHit = [...beyondPerDay.values()].some((n) => n >= 5);
     this.limitHit = limitHit;
     const list = [...ms, ...synth];
     this.mergedCache = { version: this.version, minute, list };

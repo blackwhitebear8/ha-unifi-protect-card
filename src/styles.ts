@@ -3,12 +3,31 @@ import { css } from 'lit';
 export const cardStyles = css`
     :host {
     display: block;
+    min-width: 0;
+    max-width: 100%;
+    /* never let content (e.g. the thumbnail strip) widen the card in grid/sections layouts */
+    contain: inline-size;
   }
   ha-card {
     overflow: hidden;
     display: flex;
     flex-direction: column;
     position: relative;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .body,
+  .main,
+  .carousel,
+  .menu {
+    min-width: 0;
+  }
+  .carousel {
+    contain: inline-size;
+  }
+  .ggrid .tile {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 160px;
   }
   ha-card.fs {
     height: 100vh;
