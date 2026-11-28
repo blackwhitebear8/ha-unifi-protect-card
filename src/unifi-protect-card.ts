@@ -21,7 +21,7 @@ import './liveview';
 import './editor';
 import './camera-card';
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 const HOUR = 3_600_000;
 
 type Media = 'live' | 'clip' | 'recording';
@@ -157,7 +157,7 @@ export class UnifiProtectCard extends LitElement {
       clip_padding: 3,
       clip_download_limit: 300,
       max_days: 30,
-      refresh_interval: 30,
+      refresh_interval: 60,
       aspect_ratio: '16:9',
       use_history: true,
       ...config,
@@ -276,7 +276,7 @@ export class UnifiProtectCard extends LitElement {
     if (this._config?.pause_offscreen === false) return;
     clearTimeout(this._hideTimer);
     if (this._visible) {
-      const sec = this._config?.refresh_interval ?? 30;
+      const sec = this._config?.refresh_interval ?? 60;
       if (this._ready && sec > 0 && Date.now() - this._lastRefresh > sec * 1000) {
         this._lastRefresh = Date.now();
         this._api.refreshToday().then(() => this._ver++);
@@ -303,7 +303,7 @@ export class UnifiProtectCard extends LitElement {
 
   private _startRefresh(): void {
     clearInterval(this._refreshTimer);
-    const sec = this._config?.refresh_interval ?? 30;
+    const sec = this._config?.refresh_interval ?? 60;
     if (sec <= 0) return;
     this._refreshTimer = window.setInterval(async () => {
       if (!this._ready || !this._visible) return;
@@ -730,6 +730,11 @@ export class UnifiProtectCard extends LitElement {
     return path ? this._api.sign(path, 300) : undefined;
   };
 
+  private _openIntegration = (): void => {
+    history.pushState(null, '', '/config/integrations/integration/unifiprotect');
+    window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+  };
+
   private _toggleFullscreen(): void {
     const doc = document as any;
     if (doc.fullscreenElement || doc.webkitFullscreenElement) {
@@ -1068,7 +1073,13 @@ export class UnifiProtectCard extends LitElement {
     return html`
       <div class="gallery">
         ${this._renderFilters()}
-        ${this._api.limitHit ? html`<div class="warn small"><ha-icon icon="mdi:information-outline"></ha-icon>${t.limit_hint}</div>` : nothing}
+        ${this._api.limitHit
+          ? html`<div class="warn small">
+              <ha-icon icon="mdi:information-outline"></ha-icon>
+              <span>${t.limit_hint}
+                <button class="link" @click=${this._openIntegration}>${t.open_settings} →</button></span>
+            </div>`
+          : nothing}
         ${groups.map(
           (g) => html`
             <div class="day-head">${g.label}<span>${g.total}</span></div>

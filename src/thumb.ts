@@ -2,21 +2,141 @@ import { LitElement, css, html } from 'lit';
 
 type Signer = (path: string) => Promise<string>;
 
-const MAX_PARALLEL = 6;
-const SLOT_TIMEOUT = 15_000;
+// ---- persistent cache (IndexedDB works on plain http too, unlike CacheStorage) --------
+
+const DB_NAME = 'upc-thumbs';
+const STORE = 't';
+const MAX_ENTRIES = 4000;
+let dbPromise: Promise<IDBDatabase | undefined> | undefined;
+
+function db(): Promise<IDBDatabase | undefined> {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const s = req.result.createObjectStore(STORE);
+          s.createIndex('ts', 'ts');
+        };
+        req.onsuccess = () => {
+          resolve(req.result);
+          setTimeout(() => prune(req.result), 5000);
+        };
+        req.onerror = () => resolve(undefined);
+      } catch {
+        resolve(undefined);
+      }
+    });
+  }
+  return dbPromise;
+}
+
+function prune(d: IDBDatabase): void {
+  try {
+    const tx = d.transaction(STORE, 'readwrite');
+    const st = tx.objectStore(STORE);
+    const cnt = st.count();
+    cnt.onsuccess = () => {
+      let excess = cnt.result - MAX_ENTRIES;
+      if (excess <= 0) return;
+      st.index('ts').openCursor().onsuccess = (e) => {
+        const cur = (e.target as IDBRequest<IDBCursorWithValue | null>).result;
+        if (!cur || excess-- <= 0) return;
+        cur.delete();
+        cur.continue();
+      };
+    };
+  } catch {
+    /* ignore */
+  }
+}
+
+async function cacheGet(key: string): Promise<Blob | undefined> {
+  const d = await db();
+  if (!d) return undefined;
+  return new Promise((resolve) => {
+    try {
+      const r = d.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+      r.onsuccess = () => resolve(r.result?.blob);
+      r.onerror = () => resolve(undefined);
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+async function cachePut(key: string, blob: Blob): Promise<void> {
+  const d = await db();
+  if (!d) return;
+  try {
+    d.transaction(STORE, 'readwrite').objectStore(STORE).put({ blob, ts: Date.now() }, key);
+  } catch {
+    /* quota etc. */
+  }
+}
+
+/** Snapshots of the past and event thumbnails never change: safe to cache forever. */
+function cacheable(path: string): boolean {
+  return path.includes('/api/unifiprotect/thumbnail/') || path.includes('/api/unifiprotect/snapshot/');
+}
+
+// ---- in-memory object URLs shared by all thumbnails ---------------------------------
+
+const MEM_MAX = 600;
+const mem = new Map<string, string>(); // path -> object URL (insertion order = LRU)
+
+function memGet(path: string): string | undefined {
+  const u = mem.get(path);
+  if (u) {
+    mem.delete(path);
+    mem.set(path, u);
+  }
+  return u;
+}
+
+function memSet(path: string, url: string): void {
+  mem.set(path, url);
+  while (mem.size > MEM_MAX) {
+    const [k, v] = mem.entries().next().value as [string, string];
+    mem.delete(k);
+    // revoke later: an <img> might still be showing it
+    setTimeout(() => URL.revokeObjectURL(v), 30_000);
+  }
+}
+
+// ---- queues: real event thumbnails first, expensive snapshot-at-time requests apart ----
+
+interface Pool {
+  max: number;
+  active: number;
+  queue: UpcThumb[];
+}
+const POOLS: Record<'fast' | 'slow', Pool> = {
+  fast: { max: 8, active: 0, queue: [] },
+  slow: { max: 3, active: 0, queue: [] },
+};
+const poolOf = (path: string) => (path.includes('/snapshot/') ? POOLS.slow : POOLS.fast);
+
+function pump(pool: Pool): void {
+  while (pool.active < pool.max && pool.queue.length) {
+    const el = pool.queue.shift()!;
+    el._queued = false;
+    if (!el.isConnected || !el._visible) continue;
+    pool.active++;
+    el._fetch().finally(() => {
+      pool.active--;
+      pump(pool);
+    });
+  }
+}
 
 /**
- * Lazily signed thumbnail. Only loads once visible, and all thumbnails share a
- * small queue so we never hammer Home Assistant / Protect with dozens of
- * parallel image requests (snapshot-at-time requests are expensive on Protect).
- * Elements that scroll away before their turn are dropped from the queue.
+ * Lazily loaded thumbnail: only loads when visible, shares a bounded queue,
+ * and keeps everything it loaded in IndexedDB so revisits are instant.
  */
 export class UpcThumb extends LitElement {
   static signer?: Signer;
   private static _io?: IntersectionObserver;
-  private static _queue: UpcThumb[] = [];
-  private static _active = 0;
-  private static _loaded = new Map<string, string>(); // path -> signed url (already in browser cache)
 
   static properties = {
     path: { attribute: false },
@@ -27,11 +147,9 @@ export class UpcThumb extends LitElement {
   path?: string | null;
   private _src?: string;
   private _failed = false;
-  private _visible = false;
-  private _queued = false;
-  private _holdingSlot = false;
+  _visible = false;
+  _queued = false;
   private _loadedFor?: string | null;
-  private _slotTimer?: number;
 
   private static io(): IntersectionObserver {
     if (!this._io) {
@@ -44,19 +162,10 @@ export class UpcThumb extends LitElement {
             else el._dequeue();
           }
         },
-        { rootMargin: '150px' },
+        { rootMargin: '200px' },
       );
     }
     return this._io;
-  }
-
-  private static pump(): void {
-    while (this._active < MAX_PARALLEL && this._queue.length) {
-      const el = this._queue.shift()!;
-      el._queued = false;
-      if (!el.isConnected || !el._visible) continue;
-      el._start();
-    }
   }
 
   connectedCallback(): void {
@@ -68,12 +177,11 @@ export class UpcThumb extends LitElement {
     super.disconnectedCallback();
     UpcThumb.io().unobserve(this);
     this._dequeue();
-    this._release();
   }
 
   protected updated(changed: Map<string, unknown>): void {
     if (changed.has('path') && this.path !== this._loadedFor) {
-      this._release();
+      this._dequeue();
       this._src = undefined;
       this._failed = false;
       this._loadedFor = undefined;
@@ -81,66 +189,69 @@ export class UpcThumb extends LitElement {
     }
   }
 
-  private _request(): void {
-    if (!this.path || this._loadedFor === this.path || this._queued || this._holdingSlot) return;
-    const cached = UpcThumb._loaded.get(this.path);
-    if (cached) {
-      this._loadedFor = this.path;
-      this._src = cached;
+  private async _request(): Promise<void> {
+    const path = this.path;
+    if (!path || this._loadedFor === path || this._queued) return;
+    const m = memGet(path);
+    if (m) {
+      this._loadedFor = path;
+      this._src = m;
       return;
     }
+    this._loadedFor = path;
+    if (cacheable(path)) {
+      const blob = await cacheGet(path);
+      if (blob && this.path === path) {
+        const url = URL.createObjectURL(blob);
+        memSet(path, url);
+        this._src = url;
+        return;
+      }
+    }
+    if (this.path !== path || !this._visible) {
+      this._loadedFor = undefined;
+      return;
+    }
+    const pool = poolOf(path);
     this._queued = true;
-    UpcThumb._queue.push(this);
-    UpcThumb.pump();
+    pool.queue.push(this);
+    pump(pool);
   }
 
   private _dequeue(): void {
-    if (!this._queued) return;
-    const q = UpcThumb._queue;
+    if (!this._queued || !this.path) return;
+    const q = poolOf(this.path).queue;
     const i = q.indexOf(this);
     if (i >= 0) q.splice(i, 1);
     this._queued = false;
+    if (!this._src) this._loadedFor = undefined;
   }
 
-  private async _start(): Promise<void> {
-    if (!this.path || !UpcThumb.signer) return;
+  /** @internal called by the pool */
+  async _fetch(): Promise<void> {
     const path = this.path;
-    this._loadedFor = path;
-    this._holdingSlot = true;
-    UpcThumb._active++;
-    this._slotTimer = window.setTimeout(() => this._release(), SLOT_TIMEOUT);
+    if (!path || !UpcThumb.signer) return;
     try {
       const url = await UpcThumb.signer(path);
-      if (this.path === path) this._src = url;
-      else this._release();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 20_000);
+      const res = await fetch(url, { signal: ctrl.signal, credentials: 'same-origin' });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(String(res.status));
+      const blob = await res.blob();
+      const obj = URL.createObjectURL(blob);
+      memSet(path, obj);
+      if (cacheable(path)) cachePut(path, blob);
+      if (this.path === path) this._src = obj;
     } catch {
-      this._failed = true;
-      this._release();
+      if (this.path === path) this._failed = true;
     }
-  }
-
-  private _release(): void {
-    clearTimeout(this._slotTimer);
-    if (!this._holdingSlot) return;
-    this._holdingSlot = false;
-    UpcThumb._active = Math.max(0, UpcThumb._active - 1);
-    UpcThumb.pump();
-  }
-
-  private _onLoad(): void {
-    if (this.path && this._src) UpcThumb._loaded.set(this.path, this._src);
-    this._release();
-  }
-
-  private _onError(): void {
-    this._failed = true;
-    this._release();
   }
 
   protected render() {
     if (this._failed || !this.path) return html`<div class="ph"><ha-icon icon="mdi:image-off-outline"></ha-icon></div>`;
     if (!this._src) return html`<div class="ph loading"></div>`;
-    return html`<img src=${this._src} alt="" draggable="false" decoding="async" @load=${this._onLoad} @error=${this._onError} />`;
+    return html`<img src=${this._src} alt="" draggable="false" decoding="async" @error=${() => (this._failed = true)} />`;
   }
 
   static styles = css`

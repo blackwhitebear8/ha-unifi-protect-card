@@ -30,7 +30,8 @@ const en = {
   ongoing: 'Ongoing',
   toggle_timeline: 'Timeline',
   limit_hint:
-    'The UniFi Protect integration loads max. 1000 events per day; later ones are shown from sensor history (snapshot thumbnails). Raise "max_media" in the integration options for full thumbnails.',
+    'Busy day: the UniFi Protect integration loads max. 1000 events per query, so some motion events only have a (slow) snapshot as thumbnail. Raise "Maximum number of events to load" to 10000 for real thumbnails everywhere.',
+  open_settings: 'Integration settings',
 } as const;
 
 type Strings = { [K in keyof typeof en]: string };
@@ -65,7 +66,8 @@ const nl: Strings = {
   ongoing: 'Bezig',
   toggle_timeline: 'Tijdlijn',
   limit_hint:
-    'De UniFi Protect-integratie laadt max. 1000 gebeurtenissen per dag; latere worden via sensorhistorie getoond (snapshot als miniatuur). Verhoog "Maximum aantal te laden gebeurtenissen" in de integratie-opties voor volledige miniaturen.',
+    'Drukke dag: de UniFi Protect-integratie laadt max. 1000 gebeurtenissen per zoekopdracht, dus sommige bewegingen hebben alleen een (trage) snapshot als miniatuur. Zet "Maximum number of events to load" op 10000 voor overal echte miniaturen.',
+  open_settings: 'Integratie-instellingen',
 };
 
 const kindsEn: Record<EventKind, string> = {

@@ -274,6 +274,9 @@ export function periodsFromHistory(
   return out;
 }
 
+type QueryType = 'all' | 'smart' | 'ring';
+const SMART_KINDS: EventKind[] = ['person', 'vehicle', 'plate', 'animal', 'package', 'face'];
+
 export class ProtectApi {
   hass!: HomeAssistant;
   cameras: ProtectCamera[] = [];
@@ -288,7 +291,9 @@ export class ProtectApi {
   limitHit = false;
 
   private settled = new Set<string>();
-  private msLoaded = new Set<string>(); // camera|day keys loaded at least once
+  private msLoaded = new Set<string>(); // camera|day|type keys loaded at least once
+  /** latest media-source event per query type and day (the integration's limit is per query) */
+  private cuts = new Map<string, number>();
   private inflight = new Map<string, Promise<void>>();
   private history = new Map<string, Period[]>(); // day -> periods (all cameras)
   private liveOpen = new Map<string, Period>(); // entity -> currently active period
@@ -460,15 +465,34 @@ export class ProtectApi {
     if (running) return running;
 
     const p = (async () => {
-      const ident = `${cam.nvrId}:browse:${cam.protectId}:all:range:${day.y}:${day.m}:${day.d}`;
-      const res = await this.browse(`${SOURCE}/${ident}`);
+      // The integration limits every query (default 1000 events, all cameras together,
+      // oldest first). Querying smart detections and rings separately gives each its
+      // own limit, so the important events keep real Protect thumbnails on busy days.
+      const types: QueryType[] = ['all', 'smart'];
+      if (cam.sensors.some((s) => s.kind === 'ring')) types.push('ring');
       const now = Date.now();
-      for (const ch of res.children ?? []) {
-        const ev = parseEventItem(ch, cam.entity, day, this.tz, now);
-        if (ev) this.events.set(ev.id, ev);
+      const results = await Promise.all(
+        types.map((t) =>
+          this.browse(`${SOURCE}/${cam.nvrId}:browse:${cam.protectId}:${t}:range:${day.y}:${day.m}:${day.d}`)
+            .then((res) => ({ t, res }))
+            .catch(() => undefined),
+        ),
+      );
+      const dk = dayKeyStr(day);
+      for (const r of results) {
+        if (!r) continue;
+        let max = 0;
+        for (const ch of r.res.children ?? []) {
+          const ev = parseEventItem(ch, cam.entity, day, this.tz, now);
+          if (!ev) continue;
+          this.events.set(ev.id, ev);
+          if (ev.start > max) max = ev.start;
+        }
+        const ck = `${r.t}|${dk}`;
+        if (max > (this.cuts.get(ck) ?? 0)) this.cuts.set(ck, max);
+        this.msLoaded.add(`${cam.entity}|${dk}|${r.t}`);
+        if (/TRUNCATED/.test(r.res.title ?? '')) this.truncatedDays.add(key);
       }
-      if (/TRUNCATED/.test(res.title ?? '')) this.truncatedDays.add(key);
-      this.msLoaded.add(key);
       if (dayEnd(day, this.tz) < now - 5 * 60_000) this.settled.add(key);
       this.bump();
     })().finally(() => this.inflight.delete(key));
@@ -614,15 +638,8 @@ export class ProtectApi {
       perCam.set(cam, l);
     }
 
-    // Latest media-source event per day (all cameras share the per-day limit of the
-    // integration). Sensor periods are only turned into events *after* that point
-    // (= beyond the limit, or too recent for the media source) or when ongoing.
-    const dayCut = new Map<string, number>();
-    for (const e of ms) {
-      const k = dayKeyStr(dayKeyOf(e.start, this.tz));
-      if ((dayCut.get(k) ?? 0) < e.start) dayCut.set(k, e.start);
-    }
-
+    // Sensor periods only become events *after* the last media-source event of the
+    // matching query (= beyond the integration's limit, or too recent), or when ongoing.
     const synth: ProtectEvent[] = [];
     const beyondPerDay = new Map<string, number>();
     for (const [camEntity, periods] of perCam) {
@@ -649,8 +666,10 @@ export class ProtectApi {
       for (const cl of clusters) {
         const day = dayKeyStr(dayKeyOf(cl.start, this.tz));
         if (!cl.ongoing) {
-          const loaded = this.msLoaded.has(`${camEntity}|${day}`);
-          const cut = dayCut.get(day);
+          const qt: QueryType = cl.kinds.has('ring') ? 'ring' : SMART_KINDS.some((k) => cl.kinds.has(k)) ? 'smart' : 'all';
+          const useT: QueryType = this.msLoaded.has(`${camEntity}|${day}|${qt}`) ? qt : 'all';
+          const loaded = this.msLoaded.has(`${camEntity}|${day}|${useT}`);
+          const cut = this.cuts.get(`${useT}|${day}`);
           if (loaded && cut !== undefined && cl.start <= cut + 30_000) continue;
           if (this.covered(camMs, cl.start, cl.end)) continue;
           if (loaded && cut !== undefined && cl.start < now - 3 * 60_000) beyondPerDay.set(day, (beyondPerDay.get(day) ?? 0) + 1);
@@ -660,7 +679,7 @@ export class ProtectApi {
         const thumb =
           cl.eventId && cam.nvrId
             ? `/api/unifiprotect/thumbnail/${cam.nvrId}/${cl.eventId}?width=640&height=360`
-            : this.snapshotPath(cam, cl.ongoing ? now - 4000 : cl.start + Math.min(2500, (cl.end - cl.start) / 2), 360) ?? null;
+            : this.snapshotPath(cam, cl.ongoing ? now - 4000 : cl.start + Math.min(2500, (cl.end - cl.start) / 2), 320) ?? null;
         synth.push({
           id: `h:${camEntity}:${Math.round(cl.start / 1000)}`,
           nvrId: cam.nvrId ?? '',

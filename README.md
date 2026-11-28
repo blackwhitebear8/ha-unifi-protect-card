@@ -6,6 +6,8 @@ De kaart gebruikt alleen wat de ingebouwde **UniFi Protect-integratie** al aanbi
 
 ## Functies
 
+**Nieuw in 0.3.2:** veel snellere miniaturen. Persoon/voertuig/dier/pakket en deurbel worden apart opgevraagd (eigen limiet per soort), dus die hebben ook op drukke dagen een echte Protect-thumbnail. Alles wat ooit geladen is, wordt in de browser bewaard (IndexedDB) en laadt daarna direct.
+
 **Nieuw in 0.3.1:** databesparing — streams, snapshots en opnames worden ontkoppeld zodra ze buiten beeld zijn (of de app/tab op de achtergrond staat) en verbinden weer als je terugscrolt. Op 4G/databesparing start live automatisch in SD.
 
 **Nieuw in 0.3.0:** losse camerakaart (`custom:unifi-protect-camera-card`) met detectie-overlay, HD/MD/SD-schakelaar (automatisch via de High/Medium/Low-kanalen), knoppen voor volledig scherm/opslaan/PiP/geluid, en per camera instelbare streams in de visuele editor.
@@ -175,7 +177,7 @@ Per camera:
 | `clip_padding` | `3` | Seconden extra beeld voor en na een gebeurtenis |
 | `clip_download_limit` | `300` | Clips tot dit aantal seconden worden eerst helemaal gedownload, zodat de scrubber werkt (zie hieronder) |
 | `max_days` | `30` | Hoeveel dagen de galerij maximaal terug mag scrollen |
-| `refresh_interval` | `30` | Seconden tussen controles op nieuwe gebeurtenissen (`0` = uit) |
+| `refresh_interval` | `60` | Seconden tussen controles op nieuwe gebeurtenissen (`0` = uit) |
 | `default_filters` | `[]` | Startfilters, bijvoorbeeld `[person, vehicle]` |
 
 Detectietypes voor `default_filters`: `person`, `vehicle`, `plate`, `animal`, `package`, `face`, `ring`, `audio`, `motion`.
@@ -187,6 +189,7 @@ Detectietypes voor `default_filters`: `person`, `vehicle`, `plate`, `animal`, `p
 - **Overzicht en HA-streams.** Camera's zónder go2rtc-stream tonen in het overzicht standaard elke 3 s een verse snapshot, i.p.v. 4+ zware streams tegelijk. Echt live in het overzicht: geef `grid_stream` (go2rtc) op of zet `grid_live: true`. In de hoofdweergave valt de kaart na 12 s terug op snapshots (oranje label SNAPSHOT) als de HA-stream niet start.
 
 - **Scrubben.** HA streamt de video van Protect zonder ondersteuning voor HTTP-ranges, dus een browser kan er niet in zoeken. Daarom downloadt de kaart korte clips eerst helemaal (met een voortgangsbalk). Daarna werkt de scrubber volledig, net als bij Frigate. Bij opnames vraagt elke sprong (tijdlijn, ±30 s, scrubbalk) een nieuw segment aan Protect, beginnend op dat moment.
+- **Snelheid miniaturen.** Echte Protect-thumbnails laden snel; *snapshots op tijdstip* (voor events boven de limiet) laten Protect een frame uit de opname halen en zijn traag. De kaart vraagt daarom slimme detecties en deurbel apart op, laadt echte thumbnails met voorrang (8 tegelijk) en snapshots apart (3 tegelijk), en bewaart alles in de browser.
 - **Limiet van 1000 events per dag.** De mediabron van de integratie haalt per dag maximaal 1000 events op, over álle camera's samen en de oudste eerst. Bij een drukke dag mis je daardoor alles vanaf een bepaald tijdstip. De kaart vult dat aan met de recorder-history van de detectiesensoren (persoon/voertuig/dier/beweging/deurbel). Die events hebben een snapshot op het moment van de detectie als miniatuur, in plaats van de echte Protect-thumbnail. Wil je overal echte thumbnails, verhoog dan **"Maximum number of events to load"** in de opties van de integratie (max. 10000). De galerij toont een melding als dit gebeurt.
 - **History-bereik.** Aanvullen via sensoren werkt zo ver terug als je recorder bewaart (standaard 10 dagen). Daarvoor zie je alleen wat de mediabron levert.
 - **Lopende events** komen via de live status van de detectiesensoren en verschijnen meteen. Zodra een event voorbij is, wordt het een gewoon Protect-event met echte thumbnail.

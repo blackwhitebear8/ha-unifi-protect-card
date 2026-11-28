@@ -788,6 +788,15 @@ export const cardStyles = css`
     padding: 4px 2px 8px;
     align-items: flex-start;
   }
+  .link {
+    border: none;
+    background: none;
+    color: var(--primary-color);
+    cursor: pointer;
+    padding: 0;
+    font-weight: 600;
+    text-decoration: underline;
+  }
   .warn ha-icon {
     flex-shrink: 0;
     --mdc-icon-size: 18px;
