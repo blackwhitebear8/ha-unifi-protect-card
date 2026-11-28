@@ -6,6 +6,8 @@ De kaart gebruikt alleen wat de ingebouwde **UniFi Protect-integratie** al aanbi
 
 ## Functies
 
+**Nieuw in 0.3.1:** databesparing — streams, snapshots en opnames worden ontkoppeld zodra ze buiten beeld zijn (of de app/tab op de achtergrond staat) en verbinden weer als je terugscrolt. Op 4G/databesparing start live automatisch in SD.
+
 **Nieuw in 0.3.0:** losse camerakaart (`custom:unifi-protect-camera-card`) met detectie-overlay, HD/MD/SD-schakelaar (automatisch via de High/Medium/Low-kanalen), knoppen voor volledig scherm/opslaan/PiP/geluid, en per camera instelbare streams in de visuele editor.
 
 **Nieuw in 0.2.0:** tijdlijn rechts naast de video, overzicht met alle camera's live, eigen go2rtc-streams (WebRTC met MSE als fallback), lopende events, events voorbij de limiet van 1000 per dag, grotere miniaturen en een begrensde hoogte.
@@ -165,6 +167,9 @@ Per camera:
 | `live_provider` | `auto` | Standaard voor alle camera's: `auto`, `webrtc` (WebRTC Camera-integratie + go2rtc add-on), `ha` of `go2rtc` |
 | `grid_live` | `false` | Overzicht: echte HA-streams i.p.v. snelle snapshots (go2rtc-camera's zijn altijd live) |
 | `snapshot_interval` | `3` | Seconden tussen snapshots in het overzicht |
+| `pause_offscreen` | `true` | Streams/opnames ontkoppelen als de kaart buiten beeld is of de app op de achtergrond staat (bespaart 4G-data) |
+| `offscreen_delay` | `3` | Seconden buiten beeld voordat er ontkoppeld wordt (direct bij app op achtergrond) |
+| `cellular_quality` | `sd` | Startkwaliteit op een mobiele verbinding of met databesparing aan (`hd`, `md`, `sd`, of `off` om niets aan te passen). Werkt waar de browser het verbindingstype doorgeeft (Chrome/HA-app op Android); iOS geeft dit niet door |
 | `use_history` | `true` | Detectiesensoren en recorder-history gebruiken voor lopende events en events voorbij de limiet |
 | `recording_window` | `10` | Lengte van één opnamesegment (minuten) |
 | `clip_padding` | `3` | Seconden extra beeld voor en na een gebeurtenis |
@@ -176,6 +181,8 @@ Per camera:
 Detectietypes voor `default_filters`: `person`, `vehicle`, `plate`, `animal`, `package`, `face`, `ring`, `audio`, `motion`.
 
 ## Goed om te weten
+
+- **Databesparing.** Buiten beeld = na 3 s helemaal losgekoppeld: geen stream, geen snapshots, geen opname-download, geen verversen van events. Je ziet het laatste frame grijs met een pauze-icoon; terugscrollen verbindt meteen opnieuw. Een opname die aan het afspelen was gaat verder vanaf hetzelfde punt.
 
 - **Overzicht en HA-streams.** Camera's zónder go2rtc-stream tonen in het overzicht standaard elke 3 s een verse snapshot, i.p.v. 4+ zware streams tegelijk. Echt live in het overzicht: geef `grid_stream` (go2rtc) op of zet `grid_live: true`. In de hoofdweergave valt de kaart na 12 s terug op snapshots (oranje label SNAPSHOT) als de HA-stream niet start.
 

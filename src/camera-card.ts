@@ -14,6 +14,9 @@ export interface CameraCardConfig extends CameraOptions {
   controls?: LiveControl[];
   go2rtc_url?: string;
   live_modes?: LiveMode[];
+  pause_offscreen?: boolean;
+  offscreen_delay?: number;
+  cellular_quality?: 'hd' | 'md' | 'sd' | 'off';
   /** alias for `entity` */
   camera?: string;
 }
@@ -79,7 +82,14 @@ export class UnifiProtectCameraCard extends LitElement {
     const st = this._hass.states[c.entity];
     const dev = this._hass.entities?.[c.entity]?.device_id;
     const name = c.name ?? (dev ? this._hass.devices?.[dev]?.name_by_user ?? this._hass.devices?.[dev]?.name : undefined) ?? st?.attributes.friendly_name ?? c.entity;
-    const globals: LiveGlobals = { live_provider: c.live_provider, go2rtc_url: c.go2rtc_url, live_modes: c.live_modes };
+    const globals: LiveGlobals = {
+      live_provider: c.live_provider,
+      go2rtc_url: c.go2rtc_url,
+      live_modes: c.live_modes,
+      pause_offscreen: c.pause_offscreen,
+      offscreen_delay: c.offscreen_delay,
+      cellular_quality: c.cellular_quality,
+    };
     return html`<ha-card>
       <div class="box" style="aspect-ratio:${w && h ? `${w} / ${h}` : '16 / 9'}">
         <upc-live-view
@@ -205,6 +215,15 @@ class UnifiProtectCameraCardEditor extends LitElement {
           },
         },
       },
+      {
+        type: 'grid',
+        name: '',
+        flatten: true,
+        schema: [
+          { name: 'pause_offscreen', selector: { boolean: {} } },
+          { name: 'cellular_quality', selector: { select: { mode: 'dropdown', options: [...QUALITY_OPTS, { value: 'off', label: nl ? 'Niet aanpassen' : "Don't change" }] } } },
+        ],
+      },
       { name: 'go2rtc_url', selector: { text: {} } },
     ];
   }
@@ -226,6 +245,8 @@ class UnifiProtectCameraCardEditor extends LitElement {
       fit: ['Fit', 'Schalen'],
       controls: ['Buttons', 'Knoppen'],
       go2rtc_url: ['go2rtc URL (standalone only)', 'go2rtc-URL (alleen losse go2rtc)'],
+      pause_offscreen: ['Disconnect when out of view (saves data)', 'Loskoppelen buiten beeld (bespaart data)'],
+      cellular_quality: ['Quality on 4G / data saver', 'Kwaliteit op 4G / databesparing'],
     };
     return L[s.name]?.[nl ? 1 : 0] ?? s.name;
   };
@@ -248,6 +269,8 @@ class UnifiProtectCameraCardEditor extends LitElement {
       show_name: true,
       show_detections: true,
       show_last_event: true,
+      pause_offscreen: true,
+      cellular_quality: 'sd',
       controls: ALL_CONTROLS,
       ...this._config,
       entity: this._config.entity ?? this._config.camera,

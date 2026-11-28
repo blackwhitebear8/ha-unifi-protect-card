@@ -11,6 +11,17 @@ export interface LiveGlobals {
   live_modes?: LiveMode[];
   grid_live?: boolean;
   snapshot_interval?: number;
+  /** disconnect streams when scrolled out of view / tab hidden (default true) */
+  pause_offscreen?: boolean;
+  /** seconds out of view before disconnecting (default 3) */
+  offscreen_delay?: number;
+  /** quality to start with on a cellular / data-saver connection (default sd, 'off' to disable) */
+  cellular_quality?: 'hd' | 'md' | 'sd' | 'off';
+}
+
+function onCellular(): boolean {
+  const c = (navigator as any).connection;
+  return !!c && (c.saveData === true || c.type === 'cellular');
 }
 
 export type LiveControl = 'fullscreen' | 'snapshot' | 'pip' | 'mute' | 'quality';
@@ -40,6 +51,7 @@ export class UpcLiveView extends LitElement {
     _muted: { state: true },
     _mode: { state: true },
     _qMenu: { state: true },
+    _active: { state: true },
   };
 
   hass?: HomeAssistant;
@@ -63,6 +75,11 @@ export class UpcLiveView extends LitElement {
   private _modeTimer?: number;
   private _streams: StreamSource[] = [];
   private _streamsKey = '';
+  private _active = true;
+  private _inView = true;
+  private _poster?: string;
+  private _io?: IntersectionObserver;
+  private _hideTimer?: number;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -70,11 +87,55 @@ export class UpcLiveView extends LitElement {
       const m = this._current()?.modeLabel ?? '';
       if (m !== this._mode) this._mode = m;
     }, 1000);
+    this._io = new IntersectionObserver((e) => {
+      this._inView = e[0]?.isIntersecting ?? true;
+      this._evalVisibility();
+    });
+    this._io.observe(this);
+    document.addEventListener('visibilitychange', this._evalVisibility);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     clearInterval(this._modeTimer);
+    clearTimeout(this._hideTimer);
+    this._io?.disconnect();
+    document.removeEventListener('visibilitychange', this._evalVisibility);
+  }
+
+  private _evalVisibility = (): void => {
+    if (this.globals.pause_offscreen === false) return;
+    const visible = this._inView && !document.hidden;
+    clearTimeout(this._hideTimer);
+    if (visible) {
+      if (!this._active) this._active = true; // re-render creates a fresh player
+      return;
+    }
+    if (!this._active) return;
+    const delay = document.hidden ? 0 : (this.globals.offscreen_delay ?? 3) * 1000;
+    this._hideTimer = window.setTimeout(() => this._unload(), delay);
+  };
+
+  /** Disconnect the stream (saves data); keep the last frame as a still. */
+  private _unload(): void {
+    try {
+      const m = this._media();
+      const w = m instanceof HTMLVideoElement ? m.videoWidth : m?.naturalWidth ?? 0;
+      const h = m instanceof HTMLVideoElement ? m.videoHeight : m?.naturalHeight ?? 0;
+      if (m && w && h) {
+        const scale = Math.min(1, 640 / w);
+        const c = document.createElement('canvas');
+        c.width = Math.round(w * scale);
+        c.height = Math.round(h * scale);
+        c.getContext('2d')!.drawImage(m, 0, 0, c.width, c.height);
+        this._poster = c.toDataURL('image/jpeg', 0.6);
+      }
+    } catch {
+      /* tainted canvas etc. — no poster */
+    }
+    this._players.clear();
+    this._mode = '';
+    this._active = false;
   }
 
   protected shouldUpdate(changed: PropertyValues): boolean {
@@ -97,7 +158,13 @@ export class UpcLiveView extends LitElement {
       this._streamsKey = key;
       this._streams = cameraStreams(this.hass, this.camera);
       this._players.clear();
-      const want = this.grid ? this.camera.grid_quality ?? 'sd' : this.camera.default_quality ?? 'hd';
+      const cell = this.globals.cellular_quality ?? 'sd';
+      const want =
+        !this.grid && cell !== 'off' && onCellular()
+          ? cell
+          : this.grid
+            ? this.camera.grid_quality ?? 'sd'
+            : this.camera.default_quality ?? 'hd';
       const avail = this._streams.map((s) => s.quality);
       this._quality = avail.includes(want) ? want : this.grid ? avail[avail.length - 1] : avail[0];
     }
@@ -237,7 +304,7 @@ export class UpcLiveView extends LitElement {
 
   protected render() {
     if (!this.hass || !this.camera) return nothing;
-    const player = this._player();
+    const player = this._active ? this._player() : undefined;
     const det = this.showDetections ? detectionState(this.hass, cameraSensors(this.hass, this.camera.entity)) : { active: [] };
     const activeNow = det.active.length > 0;
     const kindLabel = (k: string) => this.i18n?.kind[k as keyof I18n['kind']] ?? k;
@@ -247,6 +314,10 @@ export class UpcLiveView extends LitElement {
     return html`
       <div class="wrap ${activeNow ? 'active' : ''}" @dblclick=${() => ctl.has('fullscreen') && this._fullscreen()}>
         ${player ?? nothing}
+        ${!this._active
+          ? html`${this._poster ? html`<img class="poster ${this.fit}" src=${this._poster} alt="" />` : nothing}
+              <span class="paused"><ha-icon icon="mdi:pause-circle-outline"></ha-icon></span>`
+          : nothing}
         <div class="top">
           ${this.showLiveBadge ? html`<span class="live"><i></i>LIVE</span>` : nothing}
           ${this.name ? html`<span class="name">${this.name}</span>` : nothing}
@@ -310,6 +381,28 @@ export class UpcLiveView extends LitElement {
     .wrap > upc-ha-live {
       position: absolute;
       inset: 0;
+    }
+    .poster {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      filter: grayscale(0.4) brightness(0.8);
+    }
+    .poster.cover {
+      object-fit: cover;
+    }
+    .paused {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .paused ha-icon {
+      --mdc-icon-size: 40px;
     }
     .wrap.active::after {
       content: '';

@@ -92,6 +92,9 @@ export interface CardConfig {
   use_history?: boolean; // supplement events with detection sensor history (default true)
   grid_live?: boolean; // overview: real streams for HA cameras instead of refreshing snapshots
   snapshot_interval?: number; // seconds between overview snapshots (default 3)
+  pause_offscreen?: boolean; // disconnect streams/recordings when out of view (default true)
+  offscreen_delay?: number; // seconds out of view before disconnecting (default 3)
+  cellular_quality?: 'hd' | 'md' | 'sd' | 'off'; // start quality on 4G/data saver (default sd)
 }
 
 export type EventKind =

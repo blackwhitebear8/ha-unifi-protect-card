@@ -36,6 +36,8 @@ const LABELS: Record<string, [string, string]> = {
   use_history: ['Use sensor history (ongoing + over-limit events)', 'Sensorhistorie gebruiken (lopende + extra events)'],
   grid_live: ['Overview: real streams instead of snapshots', 'Overzicht: echte streams i.p.v. snapshots'],
   name: ['Name', 'Naam'],
+  pause_offscreen: ['Disconnect when out of view (saves data)', 'Loskoppelen buiten beeld (bespaart data)'],
+  cellular_quality: ['Quality on 4G / data saver', 'Kwaliteit op 4G / databesparing'],
   hd: ['HD (high)', 'HD (hoog)'],
   md: ['MD (medium)', 'MD (midden)'],
   sd: ['SD (low)', 'SD (laag)'],
@@ -98,6 +100,13 @@ export class UnifiProtectCardEditor extends LitElement {
           { name: 'live_provider', selector: { select: { mode: 'dropdown', options: providerOptions(nl) } } },
           { name: 'go2rtc_url', selector: { text: {} } },
           { name: 'grid_live', selector: { boolean: {} } },
+          { name: 'pause_offscreen', selector: { boolean: {} } },
+          {
+            name: 'cellular_quality',
+            selector: {
+              select: { mode: 'dropdown', options: [...QUALITY_OPTS, { value: 'off', label: nl ? 'Niet aanpassen' : "Don't change" }] },
+            },
+          },
         ],
       },
       {
@@ -216,6 +225,8 @@ export class UnifiProtectCardEditor extends LitElement {
       show_carousel: true,
       show_timeline: true,
       use_history: true,
+      pause_offscreen: true,
+      cellular_quality: 'sd',
       view: 'live',
       ...this._config,
       cameras: cams.map((c) => c.entity),

@@ -21,7 +21,7 @@ import './liveview';
 import './editor';
 import './camera-card';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const HOUR = 3_600_000;
 
 type Media = 'live' | 'clip' | 'recording';
@@ -122,6 +122,11 @@ export class UnifiProtectCard extends LitElement {
   private _sentinelVisible = new Set<string>();
   private _io?: IntersectionObserver;
   private _ro?: ResizeObserver;
+  private _visIo?: IntersectionObserver;
+  private _inView = true;
+  private _suspended?: { camera: string; t: number };
+  private _hideTimer?: number;
+  private _lastRefresh = Date.now();
 
   // ---- Lovelace API -------------------------------------------------------
 
@@ -218,7 +223,7 @@ export class UnifiProtectCard extends LitElement {
     super.connectedCallback();
     this._startRefresh();
     this._tickTimer = window.setInterval(() => {
-      if (document.hidden) return;
+      if (!this._visible) return;
       // only the timeline needs the clock; don't re-render the whole card for it
       this._now = Date.now();
       const tl = this._timeline();
@@ -230,6 +235,12 @@ export class UnifiProtectCard extends LitElement {
       if (w && Math.abs(w - this._width) > 2) this._width = w;
     });
     this._ro.observe(this);
+    this._visIo = new IntersectionObserver((e) => {
+      this._inView = e[0]?.isIntersecting ?? true;
+      this._evalVisibility();
+    });
+    this._visIo.observe(this);
+    document.addEventListener('visibilitychange', this._evalVisibility);
     document.addEventListener('fullscreenchange', this._onFs);
     window.addEventListener('resize', this._onWinResize);
   }
@@ -242,6 +253,9 @@ export class UnifiProtectCard extends LitElement {
     this._io?.disconnect();
     this._io = undefined;
     this._ro?.disconnect();
+    this._visIo?.disconnect();
+    clearTimeout(this._hideTimer);
+    document.removeEventListener('visibilitychange', this._evalVisibility);
     this._abort?.abort();
     document.removeEventListener('fullscreenchange', this._onFs);
     window.removeEventListener('resize', this._onWinResize);
@@ -253,12 +267,47 @@ export class UnifiProtectCard extends LitElement {
 
   private _onWinResize = () => this.requestUpdate();
 
+  private get _visible(): boolean {
+    return this._inView && !document.hidden;
+  }
+
+  /** Out of view: pause clips, disconnect recordings (data saving); resume when back. */
+  private _evalVisibility = (): void => {
+    if (this._config?.pause_offscreen === false) return;
+    clearTimeout(this._hideTimer);
+    if (this._visible) {
+      const sec = this._config?.refresh_interval ?? 30;
+      if (this._ready && sec > 0 && Date.now() - this._lastRefresh > sec * 1000) {
+        this._lastRefresh = Date.now();
+        this._api.refreshToday().then(() => this._ver++);
+      }
+      if (this._suspended) {
+        const s = this._suspended;
+        this._suspended = undefined;
+        this._playRecording(s.camera, s.t);
+      }
+      return;
+    }
+    const delay = document.hidden ? 0 : (this._config?.offscreen_delay ?? 3) * 1000;
+    this._hideTimer = window.setTimeout(() => {
+      const v = this.renderRoot.querySelector('video.main-video') as HTMLVideoElement | null;
+      if (this._media === 'clip') v?.pause();
+      else if (this._media === 'recording' && this._rec && this._videoSrc) {
+        // a streamed recording keeps downloading while paused: drop it and resume later
+        this._suspended = { camera: this._rec.camera, t: this._playhead ?? this._rec.segStart };
+        this._playToken++;
+        this._videoSrc = undefined;
+      }
+    }, delay);
+  };
+
   private _startRefresh(): void {
     clearInterval(this._refreshTimer);
     const sec = this._config?.refresh_interval ?? 30;
     if (sec <= 0) return;
     this._refreshTimer = window.setInterval(async () => {
-      if (!this._ready || document.hidden) return;
+      if (!this._ready || !this._visible) return;
+      this._lastRefresh = Date.now();
       await this._api.refreshToday();
       this._ver++;
     }, sec * 1000);
@@ -446,6 +495,7 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private _goLive(): void {
+    this._suspended = undefined;
     this._playToken++;
     this._releaseBlob();
     this._media = 'live';
@@ -507,6 +557,7 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private async _playEvent(ev: ProtectEvent, navList?: ProtectEvent[]): Promise<void> {
+    this._suspended = undefined;
     const pad = (this._config.clip_padding ?? 3) * 1000;
     if (ev.ongoing) {
       // still happening: play the recording from the start; it hands over to live at the end
