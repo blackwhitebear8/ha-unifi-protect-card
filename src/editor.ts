@@ -37,6 +37,19 @@ const SCHEMA = (nl: boolean) => [
       { name: 'max_days', selector: { number: { min: 1, max: 365, mode: 'box', unit_of_measurement: 'd' } } },
       { name: 'refresh_interval', selector: { number: { min: 0, max: 600, mode: 'box', unit_of_measurement: 's' } } },
       { name: 'title', selector: { text: {} } },
+      {
+        name: 'live_provider',
+        selector: {
+          select: {
+            mode: 'dropdown',
+            options: [
+              { value: 'auto', label: nl ? 'Automatisch (HA-stream, of go2rtc als stream is ingesteld)' : 'Auto' },
+              { value: 'webrtc', label: nl ? 'WebRTC Camera-integratie (go2rtc add-on)' : 'WebRTC Camera integration (go2rtc add-on)' },
+              { value: 'ha', label: nl ? 'Altijd HA-stream' : 'Always HA stream' },
+            ],
+          },
+        },
+      },
       { name: 'go2rtc_url', selector: { text: {} } },
       { name: 'use_history', selector: { boolean: {} } },
     ],
@@ -59,7 +72,8 @@ const LABELS: Record<string, [string, string]> = {
   max_height: ['Max height (default 80vh)', 'Max hoogte (standaard 80vh)'],
   timeline_width: ['Timeline width', 'Breedte tijdlijn'],
   thumbnail_size: ['Thumbnail size', 'Grootte miniaturen'],
-  go2rtc_url: ['go2rtc URL (http://host:1984)', 'go2rtc-URL (http://host:1984)'],
+  go2rtc_url: ['go2rtc URL (only for a standalone go2rtc)', 'go2rtc-URL (alleen voor losse go2rtc)'],
+  live_provider: ['Live video', 'Live beeld'],
   use_history: ['Use sensor history (ongoing + over-limit events)', 'Sensorhistorie gebruiken (lopende + extra events)'],
 };
 

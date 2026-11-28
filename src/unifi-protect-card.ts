@@ -20,7 +20,7 @@ import './thumb';
 import './live';
 import './editor';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const HOUR = 3_600_000;
 
 type Media = 'live' | 'clip' | 'recording';
@@ -287,6 +287,14 @@ export class UnifiProtectCard extends LitElement {
   // ---- live elements --------------------------------------------------------
 
   private _liveUrl(cam: CameraOptions, grid: boolean): string | undefined {
+    const provider = cam.live_provider ?? this._config.live_provider ?? 'auto';
+    if (provider === 'webrtc') {
+      // AlexxIT WebRTC Camera integration: HA proxies to the go2rtc add-on, works remotely over https too
+      const s = grid ? cam.grid_stream ?? cam.stream : cam.stream;
+      if (s) return `/api/webrtc/ws?url=${encodeURIComponent(s)}`;
+      const ent = grid ? cam.grid_entity ?? cam.entity : cam.entity;
+      return `/api/webrtc/ws?entity=${encodeURIComponent(ent)}`;
+    }
     const direct = grid ? cam.grid_live_url ?? cam.live_url : cam.live_url;
     if (direct) return direct;
     const stream = grid ? cam.grid_stream ?? cam.stream : cam.stream;

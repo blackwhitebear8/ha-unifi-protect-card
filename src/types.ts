@@ -57,7 +57,7 @@ export interface CameraOptions {
   grid_live_url?: string;
   /** e.g. camera.x_low for the overview grid when using HA streams */
   grid_entity?: string;
-  live_provider?: 'auto' | 'ha' | 'go2rtc';
+  live_provider?: 'auto' | 'ha' | 'go2rtc' | 'webrtc';
 }
 
 export type CameraConfigEntry = string | CameraOptions;
@@ -84,7 +84,7 @@ export interface CardConfig {
   default_filters?: string[];
   go2rtc_url?: string; // http://host:1984
   live_modes?: LiveMode[];
-  live_provider?: 'auto' | 'ha' | 'go2rtc';
+  live_provider?: 'auto' | 'ha' | 'go2rtc' | 'webrtc';
   use_history?: boolean; // supplement events with detection sensor history (default true)
   grid_live?: boolean; // overview: real streams for HA cameras instead of refreshing snapshots
   snapshot_interval?: number; // seconds between overview snapshots (default 3)

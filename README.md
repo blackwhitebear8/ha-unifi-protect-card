@@ -58,7 +58,22 @@ cameras:
 view: live            # live | overview | gallery
 ```
 
-### Eigen live-streams (go2rtc, WebRTC → MSE)
+### Live via de WebRTC Camera-integratie (go2rtc add-on) — makkelijkst
+
+Heb je de **go2rtc add-on** + **WebRTC Camera**-integratie (AlexxIT) al draaien? Dan heb je geen URL nodig:
+
+```yaml
+type: custom:unifi-protect-card
+live_provider: webrtc
+cameras:
+  - camera.voordeur_high                 # go2rtc haalt zelf de stream van deze entiteit
+  - entity: camera.oprit_high
+    stream: oprit                        # of: een stream-naam uit je go2rtc-config
+```
+
+De kaart verbindt via Home Assistant (`/api/webrtc/ws`, ondertekend), dus het werkt ook van buitenaf via https. WebRTC eerst, MSE als fallback.
+
+### Eigen live-streams (losse go2rtc, WebRTC → MSE)
 
 Standaard gebruikt de kaart de stream van de camera-entiteit via HA zelf. Wil je zelf bepalen welke stream er komt, geef dan go2rtc-streams op. De kaart probeert eerst **WebRTC** en valt terug op **MSE** (volgorde instelbaar met `live_modes`). Werkt geen van beide, dan zie je een foutmelding in beeld.
 
@@ -88,7 +103,7 @@ Per camera:
 | `live_url` | Volledige go2rtc-websocket-URL (`ws://`, `wss://`, `http(s)://` of een HA-pad dat met `/api/` begint) |
 | `grid_stream` / `grid_live_url` | Aparte (lichtere) stream voor het overzicht |
 | `grid_entity` | Andere HA-camera-entiteit voor het overzicht, bijvoorbeeld de `_low`-variant |
-| `live_provider` | `auto` (standaard), `ha` (altijd de stream van HA) of `go2rtc` |
+| `live_provider` | `auto` (standaard), `webrtc` (WebRTC Camera-integratie), `ha` (altijd de stream van HA) of `go2rtc` |
 
 > Draait HA op **https**, dan blokkeert de browser een `ws://`-verbinding naar go2rtc (mixed content). Gebruik dan `wss://` (go2rtc achter je reverse proxy) of een HA-pad zoals `/api/webrtc/ws?...` van de WebRTC Camera-integratie.
 
@@ -108,7 +123,7 @@ Per camera:
 | `thumbnail_size` | `200` | Breedte van de miniaturen in px (de galerij schaalt mee) |
 | `go2rtc_url` | — | Basis-URL van go2rtc, zie hierboven |
 | `live_modes` | `[webrtc, mse]` | Volgorde waarin go2rtc-methodes geprobeerd worden |
-| `live_provider` | `auto` | Standaard voor alle camera's: `auto`, `ha` of `go2rtc` |
+| `live_provider` | `auto` | Standaard voor alle camera's: `auto`, `webrtc` (WebRTC Camera-integratie + go2rtc add-on), `ha` of `go2rtc` |
 | `grid_live` | `false` | Overzicht: echte HA-streams i.p.v. snelle snapshots (go2rtc-camera's zijn altijd live) |
 | `snapshot_interval` | `3` | Seconden tussen snapshots in het overzicht |
 | `use_history` | `true` | Detectiesensoren en recorder-history gebruiken voor lopende events en events voorbij de limiet |
