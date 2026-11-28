@@ -59,6 +59,7 @@ export class UpcHaLive extends LitElement {
   hass?: HomeAssistant;
   entity?: string;
   fit: 'contain' | 'cover' = 'contain';
+  muted = true;
   /** stream = HA WebRTC/HLS via ha-camera-stream; snapshot = refreshing stills (light) */
   mode: 'stream' | 'snapshot' = 'stream';
   interval = 3;
@@ -79,6 +80,21 @@ export class UpcHaLive extends LitElement {
     clearInterval(this._timer);
     clearTimeout(this._watchdog);
     this._timer = undefined;
+  }
+
+  getMedia(): HTMLVideoElement | HTMLImageElement | null {
+    return deepMedia(this.renderRoot);
+  }
+
+  get modeLabel(): string {
+    if (this._snapshotMode) return this.mode === 'stream' ? 'SNAPSHOT' : '';
+    return this._ready ? 'HA' : '';
+  }
+
+  setMuted(m: boolean): void {
+    this.muted = m;
+    const v = this.getMedia();
+    if (v instanceof HTMLVideoElement) v.muted = m;
   }
 
   private get _snapshotMode(): boolean {
@@ -156,12 +172,11 @@ export class UpcHaLive extends LitElement {
           .controls=${false}
           .allowExoPlayer=${true}
           fit-mode=${this.fit}
-        ></ha-camera-stream>
-        <span class="badge">HA</span>`;
+        ></ha-camera-stream>`;
     }
     if (this.mode === 'stream' && this._ready === false && !this._src) return html`<div class="spin"></div>`;
     return html`${this._src ? html`<img class=${this.fit} src=${this._src} alt="" />` : html`<div class="spin"></div>`}
-      ${this.mode === 'stream' ? html`<span class="badge warn">SNAPSHOT</span>` : nothing}`;
+`;
   }
 
   static styles = css`
@@ -252,10 +267,12 @@ export class UpcGo2rtc extends LitElement {
     resolve: { attribute: false },
     modes: { attribute: false },
     fit: { attribute: false },
+    muted: { attribute: false },
     _status: { state: true },
     _mode: { state: true },
   };
 
+  muted = true;
   resolve?: UrlResolver;
   modes: LiveMode[] = ['webrtc', 'mse'];
   fit: 'contain' | 'cover' = 'contain';
@@ -302,6 +319,14 @@ export class UpcGo2rtc extends LitElement {
 
   private get _video(): HTMLVideoElement | null {
     return this.renderRoot.querySelector('video');
+  }
+
+  getMedia(): HTMLVideoElement | null {
+    return this._video;
+  }
+
+  get modeLabel(): string {
+    return this._status === 'playing' ? (this._mode === 'webrtc' ? 'RTC' : 'MSE') : '';
   }
 
   private _stop(): void {
@@ -376,6 +401,7 @@ export class UpcGo2rtc extends LitElement {
     if (gen !== this._gen) return;
     this._status = 'playing';
     clearTimeout(this._watchdog);
+    this.dispatchEvent(new CustomEvent('mode-changed', { bubbles: true, composed: true }));
   }
 
   private async _webrtc(ws: WebSocket, gen: number, fail: () => void): Promise<void> {
@@ -494,8 +520,8 @@ export class UpcGo2rtc extends LitElement {
     return html`<video
         class=${this.fit}
         autoplay
-        muted
         playsinline
+        .muted=${this.muted}
         @playing=${() => this._playing(this._gen)}
       ></video>
       ${this._status !== 'playing'
@@ -505,7 +531,7 @@ export class UpcGo2rtc extends LitElement {
               : html`<div class="spin"></div>`}
             <span>${this._status === 'error' ? 'go2rtc' : this._mode?.toUpperCase()}</span>
           </div>`
-        : html`<span class="badge">${this._mode?.toUpperCase()}</span>`}`;
+        : nothing}`;
   }
 
   static styles = css`

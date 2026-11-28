@@ -1,7 +1,7 @@
 import { LitElement, html, nothing, type PropertyValues } from 'lit';
 import { ProtectApi, ProtectError } from './api';
 import { ALL_KINDS, KIND_COLOR, KIND_ICON, getI18n, type I18n } from './i18n';
-import { UpcGo2rtc, UpcHaLive } from './live';
+import type { UpcLiveView } from './liveview';
 import { cardStyles } from './styles';
 import { UpcThumb } from './thumb';
 import type { UpcTimeline, TimelineRow } from './timeline';
@@ -17,15 +17,16 @@ import type {
 } from './types';
 import './timeline';
 import './thumb';
-import './live';
+import './liveview';
 import './editor';
+import './camera-card';
 
-const VERSION = '0.2.2';
+const VERSION = '0.3.0';
 const HOUR = 3_600_000;
 
 type Media = 'live' | 'clip' | 'recording';
 type View = 'live' | 'overview' | 'gallery';
-type LiveEl = HTMLElement & { hass?: HomeAssistant };
+type LiveEl = UpcLiveView;
 
 console.info(`%c UNIFI-PROTECT-CARD %c v${VERSION} `, 'color:#fff;background:#006fff;font-weight:700', 'color:#006fff');
 
@@ -191,7 +192,7 @@ export class UnifiProtectCard extends LitElement {
       this._i18n = getI18n(lang);
       this.requestUpdate();
     }
-    for (const el of this._liveEls.values()) if (el instanceof UpcHaLive) el.hass = hass;
+    for (const el of this._liveEls.values()) el.hass = hass;
     if (!this._initStarted && this._config) this._init();
     else if (this._ready) {
       const r = this._api.updateLive();
@@ -286,58 +287,27 @@ export class UnifiProtectCard extends LitElement {
 
   // ---- live elements --------------------------------------------------------
 
-  private _liveUrl(cam: CameraOptions, grid: boolean): string | undefined {
-    const provider = cam.live_provider ?? this._config.live_provider ?? 'auto';
-    if (provider === 'webrtc') {
-      // AlexxIT WebRTC Camera integration: HA proxies to the go2rtc add-on, works remotely over https too
-      const s = grid ? cam.grid_stream ?? cam.stream : cam.stream;
-      if (s) return `/api/webrtc/ws?url=${encodeURIComponent(s)}`;
-      const ent = grid ? cam.grid_entity ?? cam.entity : cam.entity;
-      return `/api/webrtc/ws?entity=${encodeURIComponent(ent)}`;
-    }
-    const direct = grid ? cam.grid_live_url ?? cam.live_url : cam.live_url;
-    if (direct) return direct;
-    const stream = grid ? cam.grid_stream ?? cam.stream : cam.stream;
-    if (stream && this._config.go2rtc_url) {
-      return `${this._config.go2rtc_url.replace(/\/$/, '')}/api/ws?src=${encodeURIComponent(stream)}`;
-    }
-    return undefined;
-  }
-
-  private async _resolveWs(url: string): Promise<string> {
-    if (/^wss?:\/\//i.test(url)) return url;
-    if (/^https?:\/\//i.test(url)) return url.replace(/^http/i, 'ws');
-    // HA-relative (e.g. the WebRTC Camera integration's /api/webrtc/ws?...): sign it
-    const signed = await this._api.sign(url, 60);
-    const u = new URL(signed, window.location.href);
-    u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
-    return u.toString();
-  }
+  private _signer = (path: string, expires = 60) => this._api.sign(path, expires);
 
   private _liveEl(entity: string, grid: boolean): LiveEl | undefined {
     if (!this._hass || !entity) return undefined;
     const key = `${entity}|${grid ? 'g' : 'm'}`;
     let el = this._liveEls.get(key);
-    if (el) return el;
-    const opts = this._api.camera(entity)?.opts ?? camOpts(this._config.cameras.find((c) => camOpts(c).entity === entity) ?? entity);
-    const provider = opts.live_provider ?? this._config.live_provider ?? 'auto';
-    const url = this._liveUrl(opts, grid);
-    if (provider !== 'ha' && url) {
-      const g = document.createElement('upc-go2rtc') as UpcGo2rtc;
-      g.resolve = () => this._resolveWs(url);
-      g.modes = this._config.live_modes?.length ? this._config.live_modes : ['webrtc', 'mse'];
-      g.fit = grid ? 'cover' : 'contain';
-      el = g;
-    } else {
-      const h = document.createElement('upc-ha-live') as UpcHaLive;
-      h.entity = grid ? opts.grid_entity ?? entity : entity;
-      h.fit = grid ? 'cover' : 'contain';
-      h.mode = grid && !this._config.grid_live ? 'snapshot' : 'stream';
-      h.interval = this._config.snapshot_interval ?? 3;
-      h.hass = this._hass;
-      el = h;
+    if (!el) {
+      el = document.createElement('upc-live-view') as UpcLiveView;
+      this._liveEls.set(key, el);
     }
-    this._liveEls.set(key, el);
+    const opts = this._api.camera(entity)?.opts ?? camOpts(this._config.cameras.find((c) => camOpts(c).entity === entity) ?? entity);
+    el.camera = opts;
+    el.globals = this._config;
+    el.signer = this._signer;
+    el.i18n = this._i18n;
+    el.grid = grid;
+    el.fit = grid ? 'cover' : 'contain';
+    el.showLiveBadge = !grid;
+    el.showDetections = true;
+    el.controls = ['snapshot', 'pip', 'mute', 'quality'];
+    el.hass = this._hass;
     return el;
   }
 
@@ -847,15 +817,9 @@ export class UnifiProtectCard extends LitElement {
     const rows = Math.ceil(n / cols);
     return html`<div class="grid-live" style="grid-template-columns:repeat(${cols},1fr);grid-template-rows:repeat(${rows},1fr)">
       ${cams.map((c) => {
-        const ongoing = this._ongoingFor(c);
-        return html`<div class="gtile ${ongoing ? 'ongoing' : ''}" @click=${() => this._setCamera(c)}>
+        return html`<div class="gtile" @click=${() => this._setCamera(c)}>
           ${this._liveEl(c, true)}
-          <div class="glabel">
-            <i style="background:${this._cam(c)?.color}"></i>${this._camName(c)}
-            ${ongoing
-              ? ongoing.kinds.map((k) => html`<span class="kicon" style="--c:${KIND_COLOR[k]}"><ha-icon icon=${KIND_ICON[k]}></ha-icon></span>`)
-              : nothing}
-          </div>
+          <div class="glabel"><i style="background:${this._cam(c)?.color}"></i>${this._camName(c)}</div>
         </div>`;
       })}
     </div>`;
@@ -866,17 +830,7 @@ export class UnifiProtectCard extends LitElement {
     const cams = this._camIds;
     if (this._media === 'live') {
       const idx = cams.indexOf(this._camera);
-      const ongoing = this._ongoingFor(this._camera);
       return html`<div class="live">${this._liveEl(this._camera, false)}</div>
-        <div class="info m-live">
-          <span class="live-badge"><i></i>LIVE</span>
-          ${this._camName(this._camera)}
-          ${ongoing
-            ? ongoing.kinds.map(
-                (k) => html`<span class="kchip ongoing" style="--c:${KIND_COLOR[k]}"><ha-icon icon=${KIND_ICON[k]}></ha-icon>${t.kind[k]}</span>`,
-              )
-            : nothing}
-        </div>
         ${cams.length > 1
           ? html`<button class="nav prev" title=${t.previous} @click=${() => this._setCamera(cams[(idx - 1 + cams.length) % cams.length])}>
                 <ha-icon icon="mdi:chevron-left"></ha-icon></button

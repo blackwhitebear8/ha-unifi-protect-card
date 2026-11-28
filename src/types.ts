@@ -58,6 +58,10 @@ export interface CameraOptions {
   /** e.g. camera.x_low for the overview grid when using HA streams */
   grid_entity?: string;
   live_provider?: 'auto' | 'ha' | 'go2rtc' | 'webrtc';
+  /** per quality: camera.xxx entity, rtsp(s):// url or go2rtc stream name; empty = auto */
+  streams?: { hd?: string; md?: string; sd?: string };
+  default_quality?: 'hd' | 'md' | 'sd';
+  grid_quality?: 'hd' | 'md' | 'sd';
 }
 
 export type CameraConfigEntry = string | CameraOptions;

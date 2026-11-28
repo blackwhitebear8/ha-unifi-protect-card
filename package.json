@@ -1,6 +1,6 @@
 {
   "name": "unifi-protect-card",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Frigate-style event & recording browser card for UniFi Protect in Home Assistant",
   "scripts": {
     "build": "esbuild src/unifi-protect-card.ts --bundle --minify --format=esm --target=es2021 --outfile=dist/unifi-protect-card.js",

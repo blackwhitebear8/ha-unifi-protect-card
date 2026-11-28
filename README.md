@@ -6,6 +6,8 @@ De kaart gebruikt alleen wat de ingebouwde **UniFi Protect-integratie** al aanbi
 
 ## Functies
 
+**Nieuw in 0.3.0:** losse camerakaart (`custom:unifi-protect-camera-card`) met detectie-overlay, HD/MD/SD-schakelaar (automatisch via de High/Medium/Low-kanalen), knoppen voor volledig scherm/opslaan/PiP/geluid, en per camera instelbare streams in de visuele editor.
+
 **Nieuw in 0.2.0:** tijdlijn rechts naast de video, overzicht met alle camera's live, eigen go2rtc-streams (WebRTC met MSE als fallback), lopende events, events voorbij de limiet van 1000 per dag, grotere miniaturen en een begrensde hoogte.
 
 - **Live**: liveweergave van de gekozen camera, met pijltjes om van camera te wisselen. Gebruikt standaard de eigen stream van HA (WebRTC/HLS); per camera kun je een eigen go2rtc-stream instellen
@@ -21,6 +23,41 @@ De kaart gebruikt alleen wat de ingebouwde **UniFi Protect-integratie** al aanbi
 - **Lopende events**: verschijnen meteen (rood, "Bezig") via de detectiesensoren van de integratie. Klik je erop, dan speelt de opname vanaf het begin en gaat hij daarna over naar live
 - Downloadknop voor de huidige clip of opname, volledig scherm
 - Nederlandse en Engelse interface (volgt de taal van HA), plus een visuele editor
+
+## Losse camerakaart
+
+Eén camera, live zoals de WebRTC-kaart, plus:
+- **rode rand + icoontjes** zolang de camera iets detecteert (persoon, voertuig, dier, pakket, deurbel, geluid, beweging)
+- **"Persoon · 4 min"**: laatste detectie rechtsonder
+- knoppen: volledig scherm, opslaan (screenshot), picture-in-picture, geluid aan/uit, **HD / MD / SD**
+
+```yaml
+type: custom:unifi-protect-camera-card
+entity: camera.voordeur_camera_high
+live_provider: webrtc          # go2rtc add-on + WebRTC Camera-integratie
+default_quality: hd
+```
+
+Alles is in te stellen via de visuele editor (kaart toevoegen → "UniFi Protect Camera").
+
+## HD / MD / SD
+
+De UniFi Protect-integratie maakt per camera een entiteit per kanaal: *High*, *Medium* en *Low resolution channel*. De kaart vindt die zelf → HD/MD/SD werkt zonder RTSP-URL's.
+
+> Medium en Low staan in HA standaard **uitgeschakeld**. Zet ze aan via Instellingen → Apparaten → je camera → entiteiten → "Medium/Low resolution channel" → Inschakelen. (En in Protect moet RTSP voor die kwaliteit aan staan.)
+
+Wil je zelf bepalen wat HD/MD/SD is, vul dan per camera in (editor: uitklapblok van de camera → *Streams*):
+
+```yaml
+streams:
+  hd: rtsps://192.168.1.1:7441/AbCdEf?enableSrtp   # rtsp(s)-URL
+  md: camera.voordeur_camera_medium_resolution_channel   # of een entiteit
+  sd: voordeur_sub                                  # of een go2rtc-streamnaam
+default_quality: hd      # live
+grid_quality: sd         # in het overzicht
+```
+
+Leeg laten = automatisch. RTSP-URL's en streamnamen gaan via go2rtc (WebRTC Camera-integratie of je losse go2rtc).
 
 ## Vereisten
 
@@ -98,6 +135,8 @@ Per camera:
 | Optie | Omschrijving |
 |---|---|
 | `entity` | De camera-entiteit van UniFi Protect (verplicht, nodig voor events en opnames) |
+| `streams` | `{hd, md, sd}`: entiteit, rtsp(s)-URL of go2rtc-streamnaam per kwaliteit (leeg = automatisch) |
+| `default_quality` / `grid_quality` | Startkwaliteit live (standaard `hd`) en in het overzicht (standaard `sd`) |
 | `name` | Eigen weergavenaam |
 | `stream` | Naam van de go2rtc-stream (werkt samen met `go2rtc_url`) |
 | `live_url` | Volledige go2rtc-websocket-URL (`ws://`, `wss://`, `http(s)://` of een HA-pad dat met `/api/` begint) |
