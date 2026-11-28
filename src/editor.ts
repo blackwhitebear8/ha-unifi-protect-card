@@ -1,5 +1,5 @@
 import { LitElement, html, css } from 'lit';
-import type { CardConfig, HomeAssistant } from './types';
+import type { CameraOptions, CardConfig, HomeAssistant } from './types';
 import { getI18n } from './i18n';
 
 const SCHEMA = (nl: boolean) => [
@@ -18,8 +18,8 @@ const SCHEMA = (nl: boolean) => [
             mode: 'dropdown',
             options: [
               { value: 'live', label: 'Live' },
+              { value: 'overview', label: nl ? 'Overzicht (alle camera\'s)' : 'Overview (all cameras)' },
               { value: 'gallery', label: nl ? 'Gebeurtenissen' : 'Events' },
-              { value: 'timeline', label: nl ? 'Tijdlijn' : 'Timeline' },
             ],
           },
         },
@@ -27,12 +27,18 @@ const SCHEMA = (nl: boolean) => [
       { name: 'aspect_ratio', selector: { text: {} } },
       { name: 'show_carousel', selector: { boolean: {} } },
       { name: 'show_timeline', selector: { boolean: {} } },
+      { name: 'height', selector: { text: {} } },
+      { name: 'max_height', selector: { text: {} } },
+      { name: 'timeline_width', selector: { number: { min: 200, max: 800, mode: 'box', unit_of_measurement: 'px' } } },
+      { name: 'thumbnail_size', selector: { number: { min: 100, max: 480, mode: 'box', unit_of_measurement: 'px' } } },
       { name: 'timeline_hours', selector: { number: { min: 1, max: 72, mode: 'box', unit_of_measurement: 'h' } } },
       { name: 'recording_window', selector: { number: { min: 1, max: 60, mode: 'box', unit_of_measurement: 'min' } } },
       { name: 'clip_padding', selector: { number: { min: 0, max: 30, mode: 'box', unit_of_measurement: 's' } } },
       { name: 'max_days', selector: { number: { min: 1, max: 365, mode: 'box', unit_of_measurement: 'd' } } },
       { name: 'refresh_interval', selector: { number: { min: 0, max: 600, mode: 'box', unit_of_measurement: 's' } } },
       { name: 'title', selector: { text: {} } },
+      { name: 'go2rtc_url', selector: { text: {} } },
+      { name: 'use_history', selector: { boolean: {} } },
     ],
   },
 ];
@@ -49,6 +55,12 @@ const LABELS: Record<string, [string, string]> = {
   max_days: ['Max days back', 'Max dagen terug'],
   refresh_interval: ['Refresh interval (0 = off)', 'Verversen (0 = uit)'],
   title: ['Title (optional)', 'Titel (optioneel)'],
+  height: ['Fixed height (e.g. 70vh, 640px)', 'Vaste hoogte (bijv. 70vh, 640px)'],
+  max_height: ['Max height (default 80vh)', 'Max hoogte (standaard 80vh)'],
+  timeline_width: ['Timeline width', 'Breedte tijdlijn'],
+  thumbnail_size: ['Thumbnail size', 'Grootte miniaturen'],
+  go2rtc_url: ['go2rtc URL (http://host:1984)', 'go2rtc-URL (http://host:1984)'],
+  use_history: ['Use sensor history (ongoing + over-limit events)', 'Sensorhistorie gebruiken (lopende + extra events)'],
 };
 
 export class UnifiProtectCardEditor extends LitElement {
@@ -78,10 +90,13 @@ export class UnifiProtectCardEditor extends LitElement {
     // keep custom names of camera objects if they still exist
     const prev = new Map(
       (this._config?.cameras ?? [])
-        .filter((c): c is { entity: string; name?: string } => typeof c !== 'string')
+        .filter((c): c is CameraOptions => typeof c !== 'string')
         .map((c) => [c.entity, c]),
     );
-    value.cameras = ((value.cameras ?? []) as string[]).map((e) => prev.get(e) ?? e);
+    value.cameras = ((value.cameras ?? []) as string[]).map((e) => {
+      const p = prev.get(e);
+      return p ?? e;
+    });
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: value }, bubbles: true, composed: true }));
   }
 
@@ -90,6 +105,7 @@ export class UnifiProtectCardEditor extends LitElement {
     const data = {
       show_carousel: true,
       show_timeline: true,
+      use_history: true,
       view: 'live',
       ...this._config,
       cameras: (this._config.cameras ?? []).map((c) => (typeof c === 'string' ? c : c.entity)),

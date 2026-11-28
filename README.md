@@ -6,15 +6,19 @@ De kaart gebruikt alleen wat de ingebouwde **UniFi Protect-integratie** al aanbi
 
 ## Functies
 
-- **Live**: liveweergave van de gekozen camera, met pijltjes om van camera te wisselen
+**Nieuw in 0.2.0:** tijdlijn rechts naast de video, overzicht met alle camera's live, eigen go2rtc-streams (WebRTC met MSE als fallback), lopende events, events voorbij de limiet van 1000 per dag, grotere miniaturen en een begrensde hoogte.
+
+- **Live**: liveweergave van de gekozen camera, met pijltjes om van camera te wisselen. Gebruikt standaard de eigen stream van HA (WebRTC/HLS); per camera kun je een eigen go2rtc-stream instellen
+- **Overzicht**: alle camera's tegelijk live in een raster. Camera's met een lopende detectie krijgen een rode rand
 - **Gebeurtenissenstrook**: miniaturen onder de video, nieuwste eerst, met iconen (persoon, voertuig, kenteken, dier, pakket, deurbel, geluid, beweging). Bij het scrollen worden oudere dagen automatisch geladen
 - **Galerij**: raster per dag, filters op camera en type detectie, oneindig scrollen
 - **Clips**: speelt een gebeurtenis af met een paar seconden marge, met vorige/volgende en een scrubber die werkt
-- **Tijdlijn**: één rij per camera, gekleurde blokjes per gebeurtenis. Slepen om te verschuiven, scrollen of knijpen om te zoomen
+- **Tijdlijn** (rechts naast de video, op mobiel eronder): verticaal met de nieuwste bovenaan, zoals in de Protect-app. Events staan erin als kaartjes met miniatuur; als het druk is worden ze gestapeld (+N, klik om in te zoomen). Scrollen of slepen om door de tijd te gaan, Ctrl+scroll of knijpen om te zoomen, **Nu** om terug naar live te springen. Met het kolom-icoon wissel je tussen één camera en alle camera's naast elkaar
   - klik op een blokje → de clip speelt af
   - klik op een lege plek → doorlopende opname vanaf dat moment (speelt door naar het volgende segment)
   - hover → voorbeeldsnapshot van dat moment
 - **Opnames**: afspelen/pauzeren, −30 s / +30 s, scrubbalk, snelheid 1×/2×/4×/8×
+- **Lopende events**: verschijnen meteen (rood, "Bezig") via de detectiesensoren van de integratie. Klik je erop, dan speelt de opname vanaf het begin en gaat hij daarna over naar live
 - Downloadknop voor de huidige clip of opname, volledig scherm
 - Nederlandse en Engelse interface (volgt de taal van HA), plus een visuele editor
 
@@ -51,18 +55,61 @@ cameras:
   - camera.oprit_high
   - entity: camera.tuin_high
     name: Achtertuin
-view: live            # live | gallery | timeline
+view: live            # live | overview | gallery
 ```
+
+### Eigen live-streams (go2rtc, WebRTC → MSE)
+
+Standaard gebruikt de kaart de stream van de camera-entiteit via HA zelf. Wil je zelf bepalen welke stream er komt, geef dan go2rtc-streams op. De kaart probeert eerst **WebRTC** en valt terug op **MSE** (volgorde instelbaar met `live_modes`). Werkt geen van beide, dan zie je een foutmelding in beeld.
+
+```yaml
+type: custom:unifi-protect-card
+go2rtc_url: http://192.168.1.10:1984       # je go2rtc-server
+live_modes: [webrtc, mse]
+cameras:
+  - entity: camera.voordeur_high
+    stream: voordeur                         # naam van de stream in go2rtc
+    grid_stream: voordeur_sub                # lichtere stream voor het overzicht
+  - entity: camera.oprit_high
+    live_url: wss://go2rtc.example.nl/api/ws?src=oprit   # volledige URL, overschrijft go2rtc_url
+  - entity: camera.tuin_high
+    live_url: /api/webrtc/ws?url=tuin        # via HA (bijv. de WebRTC Camera-integratie); de kaart ondertekent dit pad zelf
+  - entity: camera.achterdeur_high           # geen stream opgegeven → HA's eigen stream
+    grid_entity: camera.achterdeur_low       # lagere resolutie in het overzicht
+```
+
+Per camera:
+
+| Optie | Omschrijving |
+|---|---|
+| `entity` | De camera-entiteit van UniFi Protect (verplicht, nodig voor events en opnames) |
+| `name` | Eigen weergavenaam |
+| `stream` | Naam van de go2rtc-stream (werkt samen met `go2rtc_url`) |
+| `live_url` | Volledige go2rtc-websocket-URL (`ws://`, `wss://`, `http(s)://` of een HA-pad dat met `/api/` begint) |
+| `grid_stream` / `grid_live_url` | Aparte (lichtere) stream voor het overzicht |
+| `grid_entity` | Andere HA-camera-entiteit voor het overzicht, bijvoorbeeld de `_low`-variant |
+| `live_provider` | `auto` (standaard), `ha` (altijd de stream van HA) of `go2rtc` |
+
+> Draait HA op **https**, dan blokkeert de browser een `ws://`-verbinding naar go2rtc (mixed content). Gebruik dan `wss://` (go2rtc achter je reverse proxy) of een HA-pad zoals `/api/webrtc/ws?...` van de WebRTC Camera-integratie.
 
 | Optie | Standaard | Omschrijving |
 |---|---|---|
 | `cameras` | — | Lijst met camera-entiteiten van UniFi Protect (tekst of `{entity, name}`) |
-| `view` | `live` | Startweergave: `live`, `gallery` of `timeline` |
+| `view` | `live` | Startweergave: `live`, `overview` of `gallery` |
 | `title` | cameranaam | Vaste titel in het menu |
-| `aspect_ratio` | `16:9` | Beeldverhouding van het videovlak |
+| `aspect_ratio` | `16:9` | Beeldverhouding van het videovlak (bepaalt de automatische hoogte) |
+| `height` | automatisch | Vaste hoogte van de kaart, bijvoorbeeld `70vh` of `640px` |
+| `max_height` | `80vh` | Maximale hoogte als `height` automatisch is |
 | `show_carousel` | `true` | Toon de strook met miniaturen onder de video |
-| `show_timeline` | `true` | Toon de mini-tijdlijn onder de video |
-| `timeline_hours` | `3` | Beginbereik van de tijdlijn (uren) |
+| `show_timeline` | `true` | Toon de tijdlijn (rechts, of onder de video op smalle schermen) |
+| `timeline_width` | automatisch (300–460) | Breedte van de tijdlijn in px |
+| `timeline_height` | `440` | Hoogte van de tijdlijn op smalle schermen (px) |
+| `timeline_hours` | `2` | Beginbereik van de tijdlijn (uren) |
+| `thumbnail_size` | `200` | Breedte van de miniaturen in px (de galerij schaalt mee) |
+| `go2rtc_url` | — | Basis-URL van go2rtc, zie hierboven |
+| `live_modes` | `[webrtc, mse]` | Volgorde waarin go2rtc-methodes geprobeerd worden |
+| `live_provider` | `auto` | Standaard voor alle camera's: `auto`, `ha` of `go2rtc` |
+| `use_history` | `true` | Detectiesensoren en recorder-history gebruiken voor lopende events en events voorbij de limiet |
 | `recording_window` | `10` | Lengte van één opnamesegment (minuten) |
 | `clip_padding` | `3` | Seconden extra beeld voor en na een gebeurtenis |
 | `clip_download_limit` | `300` | Clips tot dit aantal seconden worden eerst helemaal gedownload, zodat de scrubber werkt (zie hieronder) |
@@ -75,8 +122,9 @@ Detectietypes voor `default_filters`: `person`, `vehicle`, `plate`, `animal`, `p
 ## Goed om te weten
 
 - **Scrubben.** HA streamt de video van Protect zonder ondersteuning voor HTTP-ranges, dus een browser kan er niet in zoeken. Daarom downloadt de kaart korte clips eerst helemaal (met een voortgangsbalk). Daarna werkt de scrubber volledig, net als bij Frigate. Bij opnames vraagt elke sprong (tijdlijn, ±30 s, scrubbalk) een nieuw segment aan Protect, beginnend op dat moment.
-- **Limiet op gebeurtenissen.** De integratie haalt standaard maximaal 1000 gebeurtenissen per dag op. Heb je er meer, verhoog dan **"Maximum number of events to load"** in de opties van de integratie. De kaart toont een waarschuwing als die limiet bereikt is.
-- **Lopende gebeurtenissen** verschijnen pas als ze afgelopen zijn; dat is een beperking van de integratie. Nieuwe gebeurtenissen verschijnen vanzelf na `refresh_interval`.
+- **Limiet van 1000 events per dag.** De mediabron van de integratie haalt per dag maximaal 1000 events op, over álle camera's samen en de oudste eerst. Bij een drukke dag mis je daardoor alles vanaf een bepaald tijdstip. De kaart vult dat aan met de recorder-history van de detectiesensoren (persoon/voertuig/dier/beweging/deurbel). Die events hebben een snapshot op het moment van de detectie als miniatuur, in plaats van de echte Protect-thumbnail. Wil je overal echte thumbnails, verhoog dan **"Maximum number of events to load"** in de opties van de integratie (max. 10000). De galerij toont een melding als dit gebeurt.
+- **History-bereik.** Aanvullen via sensoren werkt zo ver terug als je recorder bewaart (standaard 10 dagen). Daarvoor zie je alleen wat de mediabron levert.
+- **Lopende events** komen via de live status van de detectiesensoren en verschijnen meteen. Zodra een event voorbij is, wordt het een gewoon Protect-event met echte thumbnail.
 - **Camera's koppelen.** De kaart koppelt elke camera-entiteit in HA via het apparaat aan de juiste Protect-camera. Lukt dat niet (bijvoorbeeld als een camera bij het opstarten offline is), dan gebruikt de kaart de naam.
 
 ## Ontwikkelen

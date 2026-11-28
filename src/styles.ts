@@ -1,7 +1,7 @@
 import { css } from 'lit';
 
 export const cardStyles = css`
-  :host {
+    :host {
     display: block;
   }
   ha-card {
@@ -10,29 +10,67 @@ export const cardStyles = css`
     flex-direction: column;
     position: relative;
   }
-  :host(:fullscreen) ha-card,
-  :host(:-webkit-full-screen) ha-card {
+  ha-card.fs {
     height: 100vh;
     border-radius: 0;
   }
-  :host(:fullscreen) .media {
-    aspect-ratio: auto;
+  ha-card.fs .body {
     flex: 1;
-  }
-  :host(:fullscreen) .gallery {
     height: auto !important;
-    flex: 1;
+    min-height: 0;
   }
-
   button {
     font: inherit;
+  }
+
+  /* ---------- layout ---------- */
+  .body.wide {
+    display: flex;
+    min-height: 0;
+  }
+  .body.wide .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .body.wide .side {
+    width: var(--side-w, 360px);
+    flex-shrink: 0;
+    border-left: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .body.narrow {
+    display: flex;
+    flex-direction: column;
+  }
+  .body.narrow .main {
+    height: var(--main-h);
+    display: flex;
+    flex-direction: column;
+  }
+  .body.narrow .side {
+    height: var(--side-h);
+    border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
+    display: flex;
+    flex-direction: column;
+  }
+  .body.narrow > .gallery {
+    height: calc(var(--main-h) + var(--side-h));
+  }
+  .side upc-timeline {
+    flex: 1;
+    min-height: 0;
   }
 
   /* ---------- media ---------- */
   .media {
     position: relative;
+    flex: 1;
+    min-height: 0;
     background: #000;
-    aspect-ratio: var(--upc-aspect, 16 / 9);
     overflow: hidden;
     color: #fff;
   }
@@ -43,21 +81,65 @@ export const cardStyles = css`
     width: 100%;
     height: 100%;
   }
-  .live {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    --ha-card-border-radius: 0;
-    --ha-card-box-shadow: none;
-    --ha-card-border-width: 0;
-    --ha-card-background: #000;
-  }
-  .live > * {
-    width: 100%;
-  }
   video {
     object-fit: contain;
     background: #000;
+  }
+  .grid-live {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    gap: 2px;
+    background: #000;
+  }
+  .gtile {
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    background: #000;
+    min-height: 0;
+  }
+  .gtile > :first-child {
+    position: absolute;
+    inset: 0;
+  }
+  .gtile.ongoing::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 3px var(--error-color, #f44336);
+    pointer-events: none;
+  }
+  .gtile:hover .glabel {
+    background: rgba(0, 0, 0, 0.75);
+  }
+  .glabel {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+  }
+  .glabel i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  .back-live {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    border: none;
+    background: none;
+    padding: 0;
+    cursor: pointer;
   }
   .msg {
     position: absolute;
@@ -127,8 +209,15 @@ export const cardStyles = css`
     pointer-events: none;
     transition: opacity 0.3s;
   }
-  .info.recording {
+  .info.m-recording {
     bottom: 60px;
+  }
+  .info.m-live {
+    bottom: 10px;
+  }
+  .kchip.ongoing {
+    box-shadow: 0 0 0 1px #fff;
+    animation: pulse 1.6s infinite;
   }
   .rec-controls {
     position: absolute;
@@ -234,20 +323,10 @@ export const cardStyles = css`
     align-items: center;
     gap: 2px;
     padding: 4px 6px;
-    z-index: 4;
-  }
-  .menu.overlay {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0));
-    padding-bottom: 18px;
-    color: #fff;
-  }
-  .menu.static {
-    border-bottom: 1px solid var(--divider-color);
+    border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
     color: var(--primary-text-color);
+    position: relative;
+    z-index: 6;
   }
   .spacer {
     flex: 1;
@@ -263,20 +342,17 @@ export const cardStyles = css`
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    opacity: 0.85;
+    opacity: 0.8;
     text-decoration: none;
   }
   .mbtn:hover {
     opacity: 1;
-    background: rgba(127, 127, 127, 0.25);
+    background: rgba(127, 127, 127, 0.18);
   }
   .mbtn.active {
     opacity: 1;
     color: var(--primary-color, #03a9f4);
-  }
-  .menu.overlay .mbtn.active {
-    color: #fff;
-    background: var(--primary-color, #03a9f4);
+    background: rgba(3, 169, 244, 0.12);
   }
   .live-badge {
     display: inline-flex;
@@ -287,8 +363,8 @@ export const cardStyles = css`
     letter-spacing: 0.06em;
     padding: 2px 8px;
     border-radius: 10px;
-    background: rgba(211, 47, 47, 0.9);
-    margin-right: 6px;
+    background: rgba(211, 47, 47, 0.92);
+    color: #fff;
   }
   .live-badge i {
     width: 7px;
@@ -312,13 +388,19 @@ export const cardStyles = css`
     color: inherit;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     cursor: pointer;
-    padding: 6px 8px;
+    padding: 6px 10px;
     border-radius: 18px;
     font-size: 15px;
     font-weight: 500;
     max-width: 100%;
+  }
+  .cam-btn .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
   }
   .cam-btn span {
     white-space: nowrap;
@@ -326,7 +408,7 @@ export const cardStyles = css`
     text-overflow: ellipsis;
   }
   .cam-btn:hover:not(:disabled) {
-    background: rgba(127, 127, 127, 0.25);
+    background: rgba(127, 127, 127, 0.18);
   }
   .cam-btn:disabled {
     cursor: default;
@@ -339,7 +421,7 @@ export const cardStyles = css`
     position: absolute;
     top: calc(100% + 4px);
     left: 0;
-    min-width: 200px;
+    min-width: 220px;
     background: var(--card-background-color, #fff);
     color: var(--primary-text-color);
     border-radius: 10px;
@@ -367,6 +449,11 @@ export const cardStyles = css`
   .cam-menu button.active {
     font-weight: 600;
     color: var(--primary-color);
+  }
+  .ongo {
+    color: var(--error-color, #f44336);
+    margin-left: auto;
+    animation: pulse 1.4s infinite;
   }
   .cam-menu i,
   .chip i,
@@ -398,6 +485,28 @@ export const cardStyles = css`
   }
   .tile:hover {
     transform: translateY(-1px);
+  }
+  .tile.ongoing {
+    outline-color: var(--error-color, #f44336);
+  }
+  .ongo-badge {
+    margin-right: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: rgba(211, 47, 47, 0.9);
+  }
+  .ongo-badge i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fff;
+    animation: pulse 1.4s infinite;
   }
   .tile.sel {
     outline-color: var(--primary-color, #03a9f4);
@@ -476,11 +585,14 @@ export const cardStyles = css`
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
-    min-height: 79px;
+    height: calc(var(--thumb-w, 200px) * 0.5625 + 14px);
+    box-sizing: border-box;
+    flex-shrink: 0;
     align-items: stretch;
   }
   .carousel .tile {
-    width: 140px;
+    width: var(--thumb-w, 200px);
+    aspect-ratio: auto;
   }
   .sentinel.h {
     flex: 0 0 40px;
@@ -502,6 +614,8 @@ export const cardStyles = css`
 
   /* ---------- gallery ---------- */
   .gallery {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 0 10px 10px;
     scrollbar-width: thin;
@@ -568,9 +682,9 @@ export const cardStyles = css`
     font-size: 12px;
     color: var(--secondary-text-color);
   }
-  .grid {
+  .ggrid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(170px, calc(50% - 4px)), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(calc(var(--thumb-w, 200px) * 1.2), calc(50% - 4px)), 1fr));
     gap: 8px;
   }
   .sentinel {
@@ -593,10 +707,6 @@ export const cardStyles = css`
     padding: 16px;
   }
 
-  /* ---------- timeline ---------- */
-  upc-timeline {
-    border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.2));
-  }
 
   /* ---------- misc ---------- */
   .spinner {
@@ -656,6 +766,11 @@ export const cardStyles = css`
     padding: 8px 12px;
   }
   .warn.small {
-    padding: 4px 2px;
+    padding: 4px 2px 8px;
+    align-items: flex-start;
+  }
+  .warn ha-icon {
+    flex-shrink: 0;
+    --mdc-icon-size: 18px;
   }
 `;

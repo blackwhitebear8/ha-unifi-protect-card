@@ -4,6 +4,7 @@ export interface HassEntityRegistryDisplayEntry {
   platform?: string;
   name?: string | null;
   hidden?: boolean;
+  translation_key?: string | null;
 }
 
 export interface HassDevice {
@@ -16,6 +17,8 @@ export interface HassState {
   entity_id: string;
   state: string;
   attributes: Record<string, any>;
+  last_changed: string;
+  last_updated?: string;
 }
 
 export interface HomeAssistant {
@@ -40,23 +43,49 @@ export interface BrowseItem {
   children?: BrowseItem[];
 }
 
-export type CameraConfigEntry = string | { entity: string; name?: string };
+export type LiveMode = 'webrtc' | 'mse';
+
+export interface CameraOptions {
+  entity: string;
+  name?: string;
+  /** go2rtc stream name (combined with card-level go2rtc_url) */
+  stream?: string;
+  /** full websocket url to a go2rtc /api/ws endpoint (ws://, wss://, http(s):// or HA-relative /api/...) */
+  live_url?: string;
+  /** lighter stream for the overview grid */
+  grid_stream?: string;
+  grid_live_url?: string;
+  /** e.g. camera.x_low for the overview grid when using HA streams */
+  grid_entity?: string;
+  live_provider?: 'auto' | 'ha' | 'go2rtc';
+}
+
+export type CameraConfigEntry = string | CameraOptions;
 
 export interface CardConfig {
   type: string;
   cameras: CameraConfigEntry[];
-  view?: 'live' | 'gallery' | 'timeline';
+  view?: 'live' | 'overview' | 'gallery';
   title?: string;
   aspect_ratio?: string;
+  height?: string; // fixed CSS height of the card body, e.g. "70vh" or "640px"
+  max_height?: string; // cap when height is automatic (default 80vh)
   show_carousel?: boolean;
   show_timeline?: boolean;
+  timeline_width?: number; // px, side panel
+  timeline_height?: number; // px, when stacked under the video on narrow screens
   timeline_hours?: number;
+  thumbnail_size?: number; // px width of carousel thumbnails
   recording_window?: number; // minutes per recording segment
   clip_padding?: number; // seconds before/after an event clip
   clip_download_limit?: number; // clips up to this many seconds are downloaded first (seekable)
   max_days?: number; // how far back the gallery may scroll
   refresh_interval?: number; // seconds between polls for new events
   default_filters?: string[];
+  go2rtc_url?: string; // http://host:1984
+  live_modes?: LiveMode[];
+  live_provider?: 'auto' | 'ha' | 'go2rtc';
+  use_history?: boolean; // supplement events with detection sensor history (default true)
 }
 
 export type EventKind =
@@ -70,12 +99,20 @@ export type EventKind =
   | 'audio'
   | 'motion';
 
+export interface SensorRef {
+  entity: string;
+  kind: EventKind;
+  type: 'binary' | 'event';
+}
+
 export interface ProtectCamera {
   entity: string;
   name: string;
   nvrId?: string;
   protectId?: string;
   color: string;
+  sensors: SensorRef[];
+  opts: CameraOptions;
 }
 
 export interface ProtectEvent {
@@ -83,16 +120,18 @@ export interface ProtectEvent {
   nvrId: string;
   camera: string; // HA camera entity id
   start: number; // epoch ms
-  end: number; // epoch ms
+  end: number; // epoch ms (now for ongoing events)
   kinds: EventKind[];
   primary: EventKind;
   detail: string; // e.g. "Person, Vehicle" or "Black Sedan: AB-123-C"
   thumb?: string | null; // unsigned HA path
+  ongoing?: boolean;
+  synthetic?: boolean; // derived from sensor history (no Protect event id)
 }
 
 export interface RecordingState {
   camera: string;
   segStart: number;
   segEnd: number;
-  seekTo: number; // ms offset into the segment
+  seekTo: number;
 }

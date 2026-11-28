@@ -1,10 +1,13 @@
 import type {
   BrowseItem,
   CameraConfigEntry,
+  CameraOptions,
   EventKind,
+  HassEntityRegistryDisplayEntry,
   HomeAssistant,
   ProtectCamera,
   ProtectEvent,
+  SensorRef,
 } from './types';
 import {
   DayKey,
@@ -185,21 +188,123 @@ export function parseEventItem(
   };
 }
 
+// ---- detection sensors ------------------------------------------------------
+
+const AUDIO_KEYS = new Set([
+  'smoke_alarm_detected',
+  'co_alarm_detected',
+  'siren_detected',
+  'baby_cry_detected',
+  'speaking_detected',
+  'barking_detected',
+  'car_alarm_detected',
+  'car_horn_detected',
+  'glass_break_detected',
+]);
+
+export function classifySensor(
+  entry: HassEntityRegistryDisplayEntry,
+  hass: HomeAssistant,
+): SensorRef | undefined {
+  const id = entry.entity_id;
+  const tk = entry.translation_key ?? '';
+  if (id.startsWith('binary_sensor.')) {
+    const suffix = (re: RegExp) => re.test(id);
+    if (tk === 'person_detected' || suffix(/_person_detected$/)) return { entity: id, kind: 'person', type: 'binary' };
+    if (tk === 'vehicle_detected' || suffix(/_vehicle_detected$/)) return { entity: id, kind: 'vehicle', type: 'binary' };
+    if (tk === 'animal_detected' || suffix(/_animal_detected$/)) return { entity: id, kind: 'animal', type: 'binary' };
+    if (tk === 'package_detected' || suffix(/_package_detected$/)) return { entity: id, kind: 'package', type: 'binary' };
+    if (AUDIO_KEYS.has(tk)) return { entity: id, kind: 'audio', type: 'binary' };
+    const dc = hass.states[id]?.attributes.device_class;
+    if (!tk && (dc === 'motion' || suffix(/_motion$/))) return { entity: id, kind: 'motion', type: 'binary' };
+    return undefined;
+  }
+  if (id.startsWith('event.')) {
+    if (tk === 'doorbell' || /_doorbell$/.test(id)) return { entity: id, kind: 'ring', type: 'event' };
+    if (tk === 'package') return { entity: id, kind: 'package', type: 'event' };
+    if (tk === 'vehicle') return { entity: id, kind: 'vehicle', type: 'event' };
+  }
+  return undefined;
+}
+
+export interface Period {
+  entity: string;
+  kind: EventKind;
+  start: number;
+  end: number | null; // null = still active
+  eventId?: string;
+}
+
+interface HistEntry {
+  s: string;
+  lu?: number;
+  lc?: number;
+}
+
+const EVENT_INSTANT = 6000;
+
+/** Turn the recorder history of one sensor into on-periods. */
+export function periodsFromHistory(
+  ref: SensorRef,
+  entries: HistEntry[],
+  rangeStart: number,
+  rangeEnd: number,
+  stillOn: boolean,
+): Period[] {
+  const out: Period[] = [];
+  if (ref.type === 'event') {
+    for (const e of entries) {
+      const t = Date.parse(e.s);
+      if (Number.isNaN(t) || t < rangeStart - 1000 || t > rangeEnd) continue;
+      out.push({ entity: ref.entity, kind: ref.kind, start: t, end: t + EVENT_INSTANT });
+    }
+    return out;
+  }
+  let open: number | null = null;
+  for (const e of entries) {
+    const t = ((e.lc ?? e.lu) ?? 0) * 1000;
+    if (e.s === 'on') {
+      if (open === null) open = Math.max(t, rangeStart - 6 * 3_600_000);
+    } else if (open !== null) {
+      out.push({ entity: ref.entity, kind: ref.kind, start: open, end: Math.max(t, open + 1000) });
+      open = null;
+    }
+  }
+  if (open !== null) out.push({ entity: ref.entity, kind: ref.kind, start: open, end: stillOn ? null : rangeEnd });
+  return out;
+}
+
 export class ProtectApi {
   hass!: HomeAssistant;
   cameras: ProtectCamera[] = [];
+  /** events from the UniFi Protect media source (have ids + real thumbnails) */
   events = new Map<string, ProtectEvent>();
-  /** day keys (per camera) that are fully loaded and won't change anymore */
-  private settled = new Set<string>();
-  private inflight = new Map<string, Promise<void>>();
-  /** oldest day loaded for every camera */
+  useHistory = true;
+  /** bumps whenever event data changes */
+  version = 0;
   oldestDay?: DayKey;
   truncatedDays = new Set<string>();
+  /** days where the media source missed events that the sensors did see */
+  limitHit = false;
+
+  private settled = new Set<string>();
+  private inflight = new Map<string, Promise<void>>();
+  private history = new Map<string, Period[]>(); // day -> periods (all cameras)
+  private liveOpen = new Map<string, Period>(); // entity -> currently active period
+  private liveClosed: Period[] = [];
+  private lastSeen = new Map<string, string>();
+  private sensorCam = new Map<string, string>(); // sensor entity -> camera entity
+  private sensorRef = new Map<string, SensorRef>();
   private signCache = new Map<string, { url: string; exp: number }>();
   private signInflight = new Map<string, Promise<string>>();
+  private mergedCache?: { version: number; minute: number; list: ProtectEvent[] };
 
   get tz(): string {
     return this.hass.config.time_zone;
+  }
+
+  private bump(): void {
+    this.version++;
   }
 
   private async browse(contentId: string): Promise<BrowseItem> {
@@ -236,17 +341,18 @@ export class ProtectApi {
 
     const entities = this.hass.entities ?? {};
     const devices = this.hass.devices ?? {};
+    const allEntries = Object.values(entities);
+    this.sensorCam.clear();
+    this.sensorRef.clear();
 
     this.cameras = entries.map((entry, i) => {
-      const entity = typeof entry === 'string' ? entry : entry.entity;
-      const customName = typeof entry === 'string' ? undefined : entry.name;
+      const opts: CameraOptions = typeof entry === 'string' ? { entity: entry } : entry;
+      const entity = opts.entity;
       const st = this.hass.states[entity];
       const deviceId = entities[entity]?.device_id ?? undefined;
       const device = deviceId ? devices[deviceId] : undefined;
 
-      let ref = refs.find(
-        (r) => r.entityId && deviceId && entities[r.entityId]?.device_id === deviceId,
-      );
+      let ref = refs.find((r) => r.entityId && deviceId && entities[r.entityId]?.device_id === deviceId);
       if (!ref) ref = refs.find((r) => r.entityId === entity);
       if (!ref) {
         const names = [device?.name_by_user, device?.name, st?.attributes.friendly_name].map(norm);
@@ -255,21 +361,32 @@ export class ProtectApi {
           refs.find((r) => names.some((n) => n && n.startsWith(norm(r.name))));
       }
 
+      const sensors: SensorRef[] = [];
+      if (deviceId) {
+        for (const e of allEntries) {
+          if (e.device_id !== deviceId || (e.platform && e.platform !== 'unifiprotect')) continue;
+          const s = classifySensor(e, this.hass);
+          if (s) {
+            sensors.push(s);
+            this.sensorCam.set(s.entity, entity);
+            this.sensorRef.set(s.entity, s);
+          }
+        }
+      }
+
       const name =
-        customName ??
-        device?.name_by_user ??
-        device?.name ??
-        ref?.name ??
-        st?.attributes.friendly_name ??
-        entity;
+        opts.name ?? device?.name_by_user ?? device?.name ?? ref?.name ?? st?.attributes.friendly_name ?? entity;
       return {
         entity,
         name,
         nvrId: ref?.nvrId,
         protectId: ref?.camId,
         color: CAMERA_COLORS[i % CAMERA_COLORS.length],
+        sensors,
+        opts,
       };
     });
+    this.updateLive(true);
     return this.cameras;
   }
 
@@ -281,7 +398,59 @@ export class ProtectApi {
     return dayKeyOf(Date.now(), this.tz);
   }
 
-  /** Load one day of events for one camera. Today is always re-fetched. */
+  // ---- live sensor states ---------------------------------------------------
+
+  /**
+   * Track detection sensor states for ongoing events. Returns true when
+   * something changed; `ended` is set when an event just finished.
+   */
+  updateLive(initial = false): { changed: boolean; ended: boolean } {
+    let changed = false;
+    let ended = false;
+    for (const [entity, ref] of this.sensorRef) {
+      const st = this.hass.states[entity];
+      if (!st) continue;
+      const sig = `${st.state}|${st.last_changed}`;
+      if (this.lastSeen.get(entity) === sig) continue;
+      const first = !this.lastSeen.has(entity);
+      this.lastSeen.set(entity, sig);
+      const t = Date.parse(st.last_changed);
+      if (ref.type === 'binary') {
+        const open = this.liveOpen.get(entity);
+        if (st.state === 'on') {
+          if (!open) {
+            this.liveOpen.set(entity, { entity, kind: ref.kind, start: t, end: null, eventId: st.attributes.event_id });
+            changed = true;
+          } else if (!open.eventId && st.attributes.event_id) {
+            open.eventId = st.attributes.event_id;
+            changed = true;
+          }
+        } else if (open) {
+          this.liveOpen.delete(entity);
+          this.liveClosed.push({ ...open, end: Math.max(t, open.start + 1000) });
+          changed = true;
+          ended = true;
+        }
+      } else if (!first && !initial) {
+        const ts = Date.parse(st.state);
+        if (!Number.isNaN(ts)) {
+          this.liveClosed.push({ entity, kind: ref.kind, start: ts, end: ts + EVENT_INSTANT });
+          changed = true;
+          ended = true;
+        }
+      }
+    }
+    if (changed) this.bump();
+    return { changed, ended };
+  }
+
+  hasOngoing(): boolean {
+    return this.liveOpen.size > 0;
+  }
+
+  // ---- loading ------------------------------------------------------------
+
+  /** Load one day of media-source events for one camera. Today is always re-fetched. */
   async loadDay(cam: ProtectCamera, day: DayKey, force = false): Promise<void> {
     if (!cam.protectId || !cam.nvrId) return;
     const key = `${cam.entity}|${dayKeyStr(day)}`;
@@ -298,19 +467,65 @@ export class ProtectApi {
         if (ev) this.events.set(ev.id, ev);
       }
       if (/TRUNCATED/.test(res.title ?? '')) this.truncatedDays.add(key);
-      // past days are final once loaded
       if (dayEnd(day, this.tz) < now - 5 * 60_000) this.settled.add(key);
+      this.bump();
     })().finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
   }
 
+  /** Load the detection sensor history for one day (all cameras, one request). */
+  async loadHistory(day: DayKey, force = false): Promise<void> {
+    if (!this.useHistory) return;
+    const refs = [...this.sensorRef.values()];
+    if (!refs.length) return;
+    const key = `hist|${dayKeyStr(day)}`;
+    if (!force && this.settled.has(key)) return;
+    const running = this.inflight.get(key);
+    if (running) return running;
+
+    const p = (async () => {
+      const now = Date.now();
+      const start = dayStart(day, this.tz);
+      const end = Math.min(dayEnd(day, this.tz), now);
+      if (end <= start) return;
+      const res = await this.hass.callWS<Record<string, HistEntry[]>>({
+        type: 'history/history_during_period',
+        start_time: new Date(start).toISOString(),
+        end_time: new Date(end).toISOString(),
+        entity_ids: refs.map((r) => r.entity),
+        include_start_time_state: true,
+        significant_changes_only: false,
+        minimal_response: true,
+        no_attributes: true,
+      });
+      const isToday = dayKeyStr(day) === dayKeyStr(this.todayKey());
+      const periods: Period[] = [];
+      for (const ref of refs) {
+        const entries = res?.[ref.entity];
+        if (!entries?.length) continue;
+        const stillOn = isToday && this.hass.states[ref.entity]?.state === 'on';
+        periods.push(...periodsFromHistory(ref, entries, start, end, stillOn));
+      }
+      this.history.set(dayKeyStr(day), periods);
+      if (dayEnd(day, this.tz) < now - 5 * 60_000) this.settled.add(key);
+      this.bump();
+    })()
+      .catch(() => undefined)
+      .finally(() => this.inflight.delete(key));
+    this.inflight.set(key, p);
+    return p;
+  }
+
   async loadDayAll(day: DayKey, force = false): Promise<void> {
-    await Promise.all(this.cameras.map((c) => this.loadDay(c, day, force).catch(() => undefined)));
+    await Promise.all([
+      ...this.cameras.map((c) => this.loadDay(c, day, force).catch(() => undefined)),
+      this.loadHistory(day, force),
+    ]);
     if (!this.oldestDay || dayKeyStr(day) < dayKeyStr(this.oldestDay)) this.oldestDay = day;
   }
 
-  /** Make sure every day overlapping [start, end] is loaded for the given cameras. */
+  /** Make sure every day overlapping [start, end] is loaded. */
   async ensureRange(start: number, end: number, cams: ProtectCamera[] = this.cameras): Promise<boolean> {
     const tz = this.tz;
     let day = dayKeyOf(start, tz);
@@ -322,6 +537,8 @@ export class ProtectApi {
         const key = `${c.entity}|${dayKeyStr(day)}`;
         if (!this.settled.has(key) && !this.inflight.has(key)) jobs.push(this.loadDay(c, day).catch(() => undefined));
       }
+      const hk = `hist|${dayKeyStr(day)}`;
+      if (!this.settled.has(hk) && !this.inflight.has(hk) && !this.history.has(dayKeyStr(day))) jobs.push(this.loadHistory(day));
       day = addDays(day, 1);
     }
     if (!jobs.length) return false;
@@ -336,12 +553,141 @@ export class ProtectApi {
   }
 
   async refreshToday(): Promise<void> {
-    await Promise.all(this.cameras.map((c) => this.loadDay(c, this.todayKey(), true).catch(() => undefined)));
+    const today = this.todayKey();
+    await Promise.all([
+      ...this.cameras.map((c) => this.loadDay(c, today, true).catch(() => undefined)),
+      this.loadHistory(today, true),
+    ]);
+    // closed live periods are now part of the history
+    const cutoff = Date.now() - 2 * 60_000;
+    this.liveClosed = this.liveClosed.filter((p) => (p.end ?? 0) > cutoff);
+  }
+
+  // ---- merging ------------------------------------------------------------
+
+  /** Media-source events plus sensor-derived events that the media source misses (limit / ongoing). */
+  allEvents(): ProtectEvent[] {
+    const minute = Math.floor(Date.now() / 5000);
+    const c = this.mergedCache;
+    if (c && c.version === this.version && (c.minute === minute || !this.liveOpen.size)) return c.list;
+
+    const now = Date.now();
+    const ms = [...this.events.values()];
+    const byCam = new Map<string, ProtectEvent[]>();
+    for (const e of ms) {
+      const l = byCam.get(e.camera) ?? [];
+      l.push(e);
+      byCam.set(e.camera, l);
+    }
+    for (const l of byCam.values()) l.sort((a, b) => a.start - b.start);
+
+    // collect + dedupe periods
+    const dedupe = new Map<string, Period>();
+    const add = (p: Period) => {
+      const k = `${p.entity}|${Math.round(p.start / 2000)}`;
+      const prev = dedupe.get(k);
+      if (!prev) {
+        dedupe.set(k, { ...p });
+        return;
+      }
+      const ends = [prev.end, p.end].filter((x): x is number => x !== null);
+      if ((prev.end === null || p.end === null) && this.liveOpen.has(p.entity)) prev.end = null;
+      else prev.end = ends.length ? Math.max(...ends) : null;
+      prev.eventId ??= p.eventId;
+    };
+    for (const list of this.history.values()) list.forEach(add);
+    this.liveClosed.forEach(add);
+    this.liveOpen.forEach(add);
+    // an open history period whose sensor is now off but no closed period arrived yet
+    for (const p of dedupe.values()) {
+      if (p.end === null && !this.liveOpen.has(p.entity)) p.end = Math.min(now, p.start + 10 * 60_000);
+    }
+
+    const perCam = new Map<string, Period[]>();
+    for (const p of dedupe.values()) {
+      const cam = this.sensorCam.get(p.entity);
+      if (!cam) continue;
+      const l = perCam.get(cam) ?? [];
+      l.push(p);
+      perCam.set(cam, l);
+    }
+
+    const synth: ProtectEvent[] = [];
+    let limitHit = false;
+    for (const [camEntity, periods] of perCam) {
+      const cam = this.camera(camEntity);
+      if (!cam) continue;
+      periods.sort((a, b) => a.start - b.start);
+      type Cl = { start: number; end: number; ongoing: boolean; kinds: Set<EventKind>; eventId?: string };
+      const clusters: Cl[] = [];
+      let cur: Cl | undefined;
+      for (const p of periods) {
+        const pend = p.end ?? now;
+        if (cur && p.start <= cur.end + 1500) {
+          cur.end = Math.max(cur.end, pend);
+          cur.ongoing ||= p.end === null;
+          cur.kinds.add(p.kind);
+          if (p.kind !== 'motion' && p.eventId) cur.eventId = p.eventId;
+          else cur.eventId ??= p.eventId;
+        } else {
+          cur = { start: p.start, end: pend, ongoing: p.end === null, kinds: new Set([p.kind]), eventId: p.eventId };
+          clusters.push(cur);
+        }
+      }
+      const camMs = byCam.get(camEntity) ?? [];
+      const lastMs = camMs.length ? camMs[camMs.length - 1].start : 0;
+      for (const cl of clusters) {
+        if (!cl.ongoing && this.covered(camMs, cl.start, cl.end)) continue;
+        if (!cl.ongoing && camMs.length > 50 && cl.start > lastMs + 15 * 60_000 && dayKeyStr(dayKeyOf(cl.start, this.tz)) === dayKeyStr(dayKeyOf(lastMs, this.tz))) limitHit = true;
+        const kinds = KIND_PRIORITY.filter((k) => cl.kinds.has(k));
+        const list = kinds.length > 1 ? kinds.filter((k) => k !== 'motion') : kinds;
+        const thumb =
+          cl.eventId && cam.nvrId
+            ? `/api/unifiprotect/thumbnail/${cam.nvrId}/${cl.eventId}?width=640&height=360`
+            : this.snapshotPath(cam, cl.ongoing ? now - 4000 : cl.start + Math.min(2500, (cl.end - cl.start) / 2), 640) ?? null;
+        synth.push({
+          id: `h:${camEntity}:${Math.round(cl.start / 1000)}`,
+          nvrId: cam.nvrId ?? '',
+          camera: camEntity,
+          start: cl.start,
+          end: cl.ongoing ? now : cl.end,
+          kinds: list,
+          primary: list[0],
+          detail: '',
+          thumb,
+          ongoing: cl.ongoing,
+          synthetic: true,
+        });
+      }
+    }
+    this.limitHit = limitHit;
+    const list = [...ms, ...synth];
+    this.mergedCache = { version: this.version, minute, list };
+    return list;
+  }
+
+  private covered(sorted: ProtectEvent[], start: number, end: number): boolean {
+    // binary search first event that ends after start - 15s
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid].start < start - 10 * 60_000) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < sorted.length; i++) {
+      const e = sorted[i];
+      if (e.start > end + 10_000) break;
+      if (Math.abs(e.start - start) < 12_000) return true;
+      const ov = Math.min(e.end, end) - Math.max(e.start, start);
+      if (ov > 0 && ov >= 0.4 * Math.min(e.end - e.start, end - start)) return true;
+    }
+    return false;
   }
 
   sortedEvents(filter?: (e: ProtectEvent) => boolean): ProtectEvent[] {
-    const list = [...this.events.values()];
-    return (filter ? list.filter(filter) : list).sort((a, b) => b.start - a.start);
+    const list = this.allEvents();
+    return (filter ? list.filter(filter) : [...list]).sort((a, b) => b.start - a.start);
   }
 
   // ---- URLs -------------------------------------------------------------

@@ -1,29 +1,51 @@
 import { LitElement, html, nothing, type PropertyValues } from 'lit';
 import { ProtectApi, ProtectError } from './api';
 import { ALL_KINDS, KIND_COLOR, KIND_ICON, getI18n, type I18n } from './i18n';
-import { createLiveElement } from './live';
+import { UpcGo2rtc, UpcHaLive } from './live';
 import { cardStyles } from './styles';
 import { UpcThumb } from './thumb';
 import type { UpcTimeline, TimelineRow } from './timeline';
 import { addDays, dayKeyOf, dayKeyStr, formatDuration } from './time';
-import type { CardConfig, EventKind, HomeAssistant, ProtectEvent, RecordingState } from './types';
+import type {
+  CameraOptions,
+  CardConfig,
+  EventKind,
+  HomeAssistant,
+  ProtectCamera,
+  ProtectEvent,
+  RecordingState,
+} from './types';
 import './timeline';
 import './thumb';
+import './live';
 import './editor';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const HOUR = 3_600_000;
 
 type Media = 'live' | 'clip' | 'recording';
-type Layout = 'viewer' | 'gallery' | 'timeline';
+type View = 'live' | 'overview' | 'gallery';
+type LiveEl = HTMLElement & { hass?: HomeAssistant };
 
 console.info(`%c UNIFI-PROTECT-CARD %c v${VERSION} `, 'color:#fff;background:#006fff;font-weight:700', 'color:#006fff');
+
+function camOpts(c: string | CameraOptions): CameraOptions {
+  return typeof c === 'string' ? { entity: c } : c;
+}
+
+function cssToPx(v: string | undefined, fallback: number): number {
+  if (!v) return fallback;
+  const m = /^([\d.]+)\s*(px|vh)?$/.exec(v.trim());
+  if (!m) return fallback;
+  const n = parseFloat(m[1]);
+  return m[2] === 'vh' ? (window.innerHeight * n) / 100 : n;
+}
 
 export class UnifiProtectCard extends LitElement {
   static properties = {
     _config: { state: true },
     _media: { state: true },
-    _layout: { state: true },
+    _view: { state: true },
     _camera: { state: true },
     _event: { state: true },
     _rec: { state: true },
@@ -42,6 +64,10 @@ export class UnifiProtectCard extends LitElement {
     _dlProgress: { state: true },
     _recPaused: { state: true },
     _rate: { state: true },
+    _showTimeline: { state: true },
+    _allLanes: { state: true },
+    _now: { state: true },
+    _fullscreen: { state: true },
   };
 
   private _hass?: HomeAssistant;
@@ -50,7 +76,7 @@ export class UnifiProtectCard extends LitElement {
   private _i18n: I18n = getI18n('en');
 
   private _media: Media = 'live';
-  private _layout: Layout = 'viewer';
+  private _view: View = 'live';
   private _camera = '';
   private _event?: ProtectEvent;
   private _navList: ProtectEvent[] = [];
@@ -71,14 +97,20 @@ export class UnifiProtectCard extends LitElement {
   private _dlProgress: number | null = null;
   private _recPaused = false;
   private _rate = 1;
+  private _showTimeline = true;
+  private _allLanes = false;
+  private _now = Date.now();
+  private _fullscreen = false;
+
   private _blobUrl?: string;
   private _abort?: AbortController;
-
-  private _tlStart = Date.now() - 3 * HOUR;
+  private _tlTop = Date.now();
   private _tlSpan = 3 * HOUR;
   private _initStarted = false;
-  private _liveEls = new Map<string, HTMLElement & { hass?: HomeAssistant }>();
+  private _liveEls = new Map<string, LiveEl>();
   private _refreshTimer?: number;
+  private _tickTimer?: number;
+  private _endedTimer?: number;
   private _playToken = 0;
   private _sentinelVisible = new Set<string>();
   private _io?: IntersectionObserver;
@@ -102,42 +134,45 @@ export class UnifiProtectCard extends LitElement {
     if (!config || !Array.isArray(config.cameras)) {
       throw new Error('cameras: list of camera entities is required');
     }
-    const prevCams = JSON.stringify(this._config?.cameras);
+    const prevCams = this._config ? JSON.stringify(this._config.cameras) + this._config.go2rtc_url : undefined;
     this._config = {
       view: 'live',
       show_carousel: true,
       show_timeline: true,
-      timeline_hours: 3,
+      timeline_hours: 2,
+      thumbnail_size: 200,
       recording_window: 10,
       clip_padding: 3,
+      clip_download_limit: 300,
       max_days: 30,
       refresh_interval: 30,
       aspect_ratio: '16:9',
+      use_history: true,
       ...config,
     };
-    this._tlSpan = (this._config.timeline_hours ?? 3) * HOUR;
-    this._tlStart = Date.now() - this._tlSpan * 0.9;
+    this._tlSpan = (this._config.timeline_hours ?? 2) * HOUR;
+    this._tlTop = Date.now() + this._tlSpan * 0.04;
     this._filters = new Set((config.default_filters ?? []) as EventKind[]);
-    const v = this._config.view;
-    this._layout = v === 'gallery' ? 'gallery' : v === 'timeline' ? 'timeline' : 'viewer';
+    this._view = (this._config.view as View) ?? 'live';
+    this._showTimeline = this._config.show_timeline !== false;
     const first = config.cameras[0];
-    this._camera = typeof first === 'string' ? first : first?.entity ?? '';
-    if (prevCams !== undefined && prevCams !== JSON.stringify(config.cameras)) {
-      // cameras changed in the editor: rediscover
+    this._camera = first ? camOpts(first).entity : '';
+    if (prevCams !== undefined && prevCams !== JSON.stringify(config.cameras) + config.go2rtc_url) {
       this._initStarted = false;
       this._ready = false;
       this._api = new ProtectApi();
       this._liveEls.clear();
       if (this._hass) this.hass = this._hass;
     }
+    this._api.useHistory = this._config.use_history !== false;
   }
 
   getCardSize(): number {
-    return 9;
+    return 10;
   }
 
   getGridOptions() {
-    return { columns: 12, min_columns: 6, rows: 'auto' };
+    return { columns: 'full', min_columns: 6, rows: 'auto' };
   }
 
   set hass(hass: HomeAssistant) {
@@ -150,8 +185,20 @@ export class UnifiProtectCard extends LitElement {
       this._i18n = getI18n(lang);
       this.requestUpdate();
     }
-    for (const el of this._liveEls.values()) el.hass = hass;
+    for (const el of this._liveEls.values()) if (el instanceof UpcHaLive) el.hass = hass;
     if (!this._initStarted && this._config) this._init();
+    else if (this._ready) {
+      const r = this._api.updateLive();
+      if (r.changed) this._ver++;
+      if (r.ended) {
+        // the finished event shows up in the media source shortly after it ends
+        clearTimeout(this._endedTimer);
+        this._endedTimer = window.setTimeout(async () => {
+          await this._api.refreshToday();
+          this._ver++;
+        }, 15_000);
+      }
+    }
   }
 
   get hass(): HomeAssistant | undefined {
@@ -163,21 +210,36 @@ export class UnifiProtectCard extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._startRefresh();
+    this._tickTimer = window.setInterval(() => {
+      if (!document.hidden) this._now = Date.now();
+    }, 3000);
     this._ro = new ResizeObserver((e) => {
       const w = e[0]?.contentRect.width;
       if (w && Math.abs(w - this._width) > 2) this._width = w;
     });
     this._ro.observe(this);
+    document.addEventListener('fullscreenchange', this._onFs);
+    window.addEventListener('resize', this._onWinResize);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     clearInterval(this._refreshTimer);
+    clearInterval(this._tickTimer);
+    clearTimeout(this._endedTimer);
     this._io?.disconnect();
     this._io = undefined;
     this._ro?.disconnect();
     this._abort?.abort();
+    document.removeEventListener('fullscreenchange', this._onFs);
+    window.removeEventListener('resize', this._onWinResize);
   }
+
+  private _onFs = () => {
+    this._fullscreen = document.fullscreenElement === this;
+  };
+
+  private _onWinResize = () => this.requestUpdate();
 
   private _startRefresh(): void {
     clearInterval(this._refreshTimer);
@@ -198,7 +260,6 @@ export class UnifiProtectCard extends LitElement {
       this._error = this._i18n.no_cameras;
       return;
     }
-    this._ensureLive(this._camera);
     try {
       await this._api.discover(this._config.cameras);
       this._ready = true;
@@ -212,17 +273,59 @@ export class UnifiProtectCard extends LitElement {
     this._startRefresh();
   }
 
-  private async _ensureLive(entity: string): Promise<void> {
-    if (!entity || !this._hass || this._liveEls.has(entity)) return;
-    const el = await createLiveElement(this._hass, entity, this._config.aspect_ratio ?? '16:9');
-    this._liveEls.set(entity, el);
-    this.requestUpdate();
+  // ---- live elements --------------------------------------------------------
+
+  private _liveUrl(cam: CameraOptions, grid: boolean): string | undefined {
+    const direct = grid ? cam.grid_live_url ?? cam.live_url : cam.live_url;
+    if (direct) return direct;
+    const stream = grid ? cam.grid_stream ?? cam.stream : cam.stream;
+    if (stream && this._config.go2rtc_url) {
+      return `${this._config.go2rtc_url.replace(/\/$/, '')}/api/ws?src=${encodeURIComponent(stream)}`;
+    }
+    return undefined;
   }
+
+  private async _resolveWs(url: string): Promise<string> {
+    if (/^wss?:\/\//i.test(url)) return url;
+    if (/^https?:\/\//i.test(url)) return url.replace(/^http/i, 'ws');
+    // HA-relative (e.g. the WebRTC Camera integration's /api/webrtc/ws?...): sign it
+    const signed = await this._api.sign(url, 60);
+    const u = new URL(signed, window.location.href);
+    u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return u.toString();
+  }
+
+  private _liveEl(entity: string, grid: boolean): LiveEl | undefined {
+    if (!this._hass || !entity) return undefined;
+    const key = `${entity}|${grid ? 'g' : 'm'}`;
+    let el = this._liveEls.get(key);
+    if (el) return el;
+    const opts = this._api.camera(entity)?.opts ?? camOpts(this._config.cameras.find((c) => camOpts(c).entity === entity) ?? entity);
+    const provider = opts.live_provider ?? this._config.live_provider ?? 'auto';
+    const url = this._liveUrl(opts, grid);
+    if (provider !== 'ha' && url) {
+      const g = document.createElement('upc-go2rtc') as UpcGo2rtc;
+      g.resolve = () => this._resolveWs(url);
+      g.modes = this._config.live_modes?.length ? this._config.live_modes : ['webrtc', 'mse'];
+      g.fit = grid ? 'cover' : 'contain';
+      el = g;
+    } else {
+      const h = document.createElement('upc-ha-live') as UpcHaLive;
+      h.entity = grid ? opts.grid_entity ?? entity : entity;
+      h.fit = grid ? 'cover' : 'contain';
+      h.hass = this._hass;
+      el = h;
+    }
+    this._liveEls.set(key, el);
+    return el;
+  }
+
+  // ---- sentinels / infinite loading -------------------------------------------
 
   protected updated(changed: PropertyValues): void {
     this._observeSentinels();
     if (changed.has('_event') && this._event) {
-      const el = this.renderRoot.querySelector(`.carousel [data-id="${this._event.id}"]`) as HTMLElement | null;
+      const el = this.renderRoot.querySelector(`.carousel [data-id="${CSS.escape(this._event.id)}"]`) as HTMLElement | null;
       el?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
     }
   }
@@ -252,8 +355,7 @@ export class UnifiProtectCard extends LitElement {
     this._loadingOlder = true;
     try {
       const day = await this._api.loadOlder();
-      const today = this._api.todayKey();
-      const limit = addDays(today, -(this._config.max_days ?? 30));
+      const limit = addDays(this._api.todayKey(), -(this._config.max_days ?? 30));
       if (dayKeyStr(day) <= dayKeyStr(limit)) this._endReached = true;
       this._ver++;
     } finally {
@@ -265,21 +367,23 @@ export class UnifiProtectCard extends LitElement {
 
   // ---- data helpers -------------------------------------------------------
 
+  private get _camIds(): string[] {
+    return this._config.cameras.map((c) => camOpts(c).entity);
+  }
+
   private _passesFilter = (e: ProtectEvent): boolean =>
     this._filters.size === 0 || e.kinds.some((k) => this._filters.has(k));
 
-  private _cameraEvents(entity: string): ProtectEvent[] {
-    return this._api.sortedEvents((e) => e.camera === entity && this._passesFilter(e));
-  }
-
-  private _galleryEvents(): ProtectEvent[] {
-    return this._api.sortedEvents(
-      (e) => (this._galleryCam === 'all' || e.camera === this._galleryCam) && this._passesFilter(e),
-    );
+  private _cameraEvents(entity: string | 'all'): ProtectEvent[] {
+    return this._api.sortedEvents((e) => (entity === 'all' || e.camera === entity) && this._passesFilter(e));
   }
 
   private _camName(entity: string): string {
     return this._api.camera(entity)?.name ?? this._hass?.states[entity]?.attributes.friendly_name ?? entity;
+  }
+
+  private _cam(entity: string): ProtectCamera | undefined {
+    return this._api.camera(entity);
   }
 
   private _fmt(ms: number, opts: Intl.DateTimeFormatOptions): string {
@@ -292,36 +396,39 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private _dayLabel(ms: number): string {
-    const tz = this._api.tz;
-    const k = dayKeyStr(dayKeyOf(ms, tz));
+    const k = dayKeyStr(dayKeyOf(ms, this._api.tz));
     const today = this._api.todayKey();
     if (k === dayKeyStr(today)) return this._i18n.today;
     if (k === dayKeyStr(addDays(today, -1))) return this._i18n.yesterday;
     return this._fmt(ms, { weekday: 'long', day: 'numeric', month: 'long' });
   }
 
+  private _ongoingFor(entity: string): ProtectEvent | undefined {
+    if (!this._api.hasOngoing()) return undefined;
+    return this._api.allEvents().find((e) => e.ongoing && e.camera === entity);
+  }
+
   // ---- actions ------------------------------------------------------------
 
   private _setCamera(entity: string): void {
     this._camMenu = false;
-    if (entity === this._camera && this._media === 'live') return;
     this._camera = entity;
-    this._ensureLive(entity);
-    this._goLive();
+    if (this._view !== 'live' || this._media !== 'live') {
+      this._view = 'live';
+      this._goLive();
+    }
   }
 
   private _goLive(): void {
     this._playToken++;
     this._releaseBlob();
     this._media = 'live';
-    if (this._layout === 'gallery') this._layout = 'viewer';
+    if (this._view === 'gallery') this._view = 'live';
     this._event = undefined;
     this._rec = undefined;
     this._videoSrc = undefined;
     this._videoError = false;
     this._playhead = null;
-    this._ensureLive(this._camera);
-    this._timeline()?.reveal(Date.now());
   }
 
   private _timeline(): UpcTimeline | null {
@@ -338,8 +445,8 @@ export class UnifiProtectCard extends LitElement {
 
   /**
    * HA proxies Protect video without HTTP Range support, so browsers cannot seek
-   * in a streamed clip. Short clips are therefore downloaded into a Blob first,
-   * which makes the native scrubber fully functional (like Frigate).
+   * in a streamed clip. Short clips are downloaded into a Blob first, which makes
+   * the native scrubber fully functional (like Frigate).
    */
   private async _loadClip(url: string, token: number): Promise<void> {
     const ctrl = new AbortController();
@@ -374,7 +481,15 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private async _playEvent(ev: ProtectEvent, navList?: ProtectEvent[]): Promise<void> {
-    const cam = this._api.camera(ev.camera);
+    const pad = (this._config.clip_padding ?? 3) * 1000;
+    if (ev.ongoing) {
+      // still happening: play the recording from the start; it hands over to live at the end
+      this._navList = navList ?? this._cameraEvents(ev.camera);
+      await this._playRecording(ev.camera, ev.start - pad);
+      this._event = ev;
+      return;
+    }
+    const cam = this._cam(ev.camera);
     if (!cam) return;
     const token = ++this._playToken;
     this._releaseBlob();
@@ -383,16 +498,18 @@ export class UnifiProtectCard extends LitElement {
     this._event = ev;
     this._rec = undefined;
     this._media = 'clip';
-    if (this._layout === 'gallery') this._layout = 'viewer';
+    if (this._view !== 'live') this._view = 'live';
     this._videoError = false;
     this._videoSrc = undefined;
-    const pad = (this._config.clip_padding ?? 3) * 1000;
     this._clipBase = ev.start - pad;
     this._playhead = ev.start;
     const path = this._api.videoPath(cam, ev.start - pad, ev.end + pad);
     await this.updateComplete;
     this._timeline()?.reveal(ev.start);
-    if (!path) return;
+    if (!path) {
+      this._videoError = true;
+      return;
+    }
     try {
       const url = await this._api.sign(path, 3600);
       if (token !== this._playToken) return;
@@ -409,10 +526,10 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private async _playRecording(entity: string, t: number): Promise<void> {
-    const cam = this._api.camera(entity);
+    const cam = this._cam(entity);
     if (!cam) return;
     const now = Date.now();
-    const video = this.renderRoot.querySelector('video');
+    const video = this.renderRoot.querySelector('video.main-video') as HTMLVideoElement | null;
     // only seek locally if the browser can actually seek there (it can't without Range support)
     if (this._media === 'recording' && this._rec?.camera === entity && video && !this._videoError) {
       const pos = (t - this._rec.segStart) / 1000;
@@ -427,6 +544,7 @@ export class UnifiProtectCard extends LitElement {
     const segEnd = Math.min(t + (this._config.recording_window ?? 10) * 60_000, now - 3000);
     if (segEnd - t < 5000) {
       this._camera = entity;
+      this._view = 'live';
       this._goLive();
       return;
     }
@@ -435,7 +553,7 @@ export class UnifiProtectCard extends LitElement {
     this._camera = entity;
     this._event = undefined;
     this._media = 'recording';
-    if (this._layout === 'gallery') this._layout = 'viewer';
+    if (this._view !== 'live') this._view = 'live';
     this._rec = { camera: entity, segStart: t, segEnd, seekTo: 0 };
     this._clipBase = t;
     this._playhead = t;
@@ -443,7 +561,10 @@ export class UnifiProtectCard extends LitElement {
     this._videoSrc = undefined;
     this._recPaused = false;
     const path = this._api.videoPath(cam, t, segEnd);
-    if (!path) return;
+    if (!path) {
+      this._videoError = true;
+      return;
+    }
     try {
       const url = await this._api.sign(path, 3600);
       if (token === this._playToken) this._videoSrc = url;
@@ -459,7 +580,7 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private _recTogglePlay(): void {
-    const v = this.renderRoot.querySelector('video');
+    const v = this.renderRoot.querySelector('video.main-video') as HTMLVideoElement | null;
     if (!v) return;
     if (v.paused) v.play().catch(() => undefined);
     else v.pause();
@@ -468,7 +589,7 @@ export class UnifiProtectCard extends LitElement {
   private _recCycleRate(): void {
     const rates = [1, 2, 4, 8];
     this._rate = rates[(rates.indexOf(this._rate) + 1) % rates.length];
-    const v = this.renderRoot.querySelector('video');
+    const v = this.renderRoot.querySelector('video.main-video') as HTMLVideoElement | null;
     if (v) v.playbackRate = this._rate;
   }
 
@@ -511,19 +632,18 @@ export class UnifiProtectCard extends LitElement {
   }
 
   private _onRangeChanged(e: CustomEvent): void {
-    this._tlStart = e.detail.start;
+    this._tlTop = e.detail.top;
     this._tlSpan = e.detail.span;
     if (e.detail.span > 3 * 24 * HOUR) return;
-    const cams = this._layout === 'timeline' ? this._api.cameras : this._api.cameras.filter((c) => c.entity === this._camera);
-    this._api.ensureRange(e.detail.start, e.detail.end, cams).then((loaded) => {
+    this._api.ensureRange(e.detail.start, e.detail.end, this._laneCams()).then((loaded) => {
       if (loaded) this._ver++;
     });
   }
 
   private _previewFn = async (entity: string, t: number): Promise<string | undefined> => {
-    const cam = this._api.camera(entity);
+    const cam = this._cam(entity);
     if (!cam) return undefined;
-    const path = this._api.snapshotPath(cam, t, 360);
+    const path = this._api.snapshotPath(cam, t, 420);
     return path ? this._api.sign(path, 300) : undefined;
   };
 
@@ -546,92 +666,155 @@ export class UnifiProtectCard extends LitElement {
     return `${cam}_${d}.mp4`;
   }
 
-  // ---- render -------------------------------------------------------------
-
-  private _aspect(): string {
-    const [w, h] = (this._config.aspect_ratio ?? '16:9').split(/[:/x]/).map((n) => parseFloat(n));
-    return w && h ? `${w} / ${h}` : '16 / 9';
+  private _laneCams(): ProtectCamera[] {
+    const all = this._view === 'overview' || this._allLanes;
+    return all ? this._api.cameras : this._api.cameras.filter((c) => c.entity === this._camera);
   }
+
+  // ---- layout ---------------------------------------------------------------
+
+  private _aspectNum(): number {
+    const [w, h] = (this._config.aspect_ratio ?? '16:9').split(/[:/x]/).map((n) => parseFloat(n));
+    return w && h ? w / h : 16 / 9;
+  }
+
+  private _layout() {
+    const W = this._width || 900;
+    const showTl = this._showTimeline;
+    const narrow = W < 760;
+    const tlW = this._config.timeline_width ?? Math.round(Math.min(460, Math.max(300, W * 0.27)));
+    const mainW = narrow || !showTl ? W : W - tlW;
+    const thumbW = this._config.thumbnail_size ?? 200;
+    const carH = this._config.show_carousel ? Math.round((thumbW * 9) / 16) + 14 : 0;
+    const maxH = this._fullscreen ? window.innerHeight - 48 : cssToPx(this._config.max_height, window.innerHeight * 0.8);
+    const fixedH = this._config.height ? cssToPx(this._config.height, 0) : 0;
+    const natural = mainW / this._aspectNum() + carH;
+    const mainH = this._fullscreen ? maxH : fixedH || Math.max(260, Math.min(natural, maxH));
+    const tlH = this._config.timeline_height ?? 440;
+    return { narrow, tlW, mainH, tlH, thumbW, showTl };
+  }
+
+  // ---- render -------------------------------------------------------------
 
   protected render() {
     if (!this._config) return nothing;
-    const t = this._i18n;
     if (this._error && !this._ready) {
       return html`<ha-card><div class="error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon>${this._error}</div></ha-card>`;
     }
-    const layout = this._layout;
+    const L = this._layout();
+    const bodyStyle = L.narrow
+      ? `--main-h:${L.mainH}px;--side-h:${L.tlH}px`
+      : `height:${L.mainH}px;--side-w:${L.tlW}px`;
     return html`
-      <ha-card class="layout-${layout}" style="--upc-aspect:${this._aspect()}">
-        ${layout === 'gallery' ? html`${this._renderMenu(true)}${this._renderGallery()}` : html`
-          <div class="media">
-            ${this._renderMedia()}
-            ${this._renderMenu(false)}
-          </div>
-          ${layout === 'viewer' && this._config.show_carousel ? this._renderCarousel() : nothing}
-          ${this._config.show_timeline || layout === 'timeline' ? this._renderTimeline(layout === 'timeline') : nothing}
-        `}
+      <ha-card style="--thumb-w:${L.thumbW}px" class=${this._fullscreen ? 'fs' : ''}>
+        ${this._renderMenu()}
+        <div class="body ${L.narrow ? 'narrow' : 'wide'}" style=${bodyStyle}>
+          ${this._view === 'gallery'
+            ? this._renderGallery()
+            : html`
+                <div class="main">
+                  <div class="media">${this._view === 'overview' ? this._renderGrid() : this._renderMedia()}</div>
+                  ${this._config.show_carousel ? this._renderCarousel() : nothing}
+                </div>
+                ${L.showTl ? html`<div class="side">${this._renderTimeline()}</div>` : nothing}
+              `}
+        </div>
         ${this._error && this._ready ? html`<div class="warn">${this._error}</div>` : nothing}
         ${!this._ready && !this._error ? html`<div class="loading-bar"></div>` : nothing}
       </ha-card>
     `;
   }
 
-  private _renderMenu(isStatic: boolean) {
+  private _renderMenu() {
     const t = this._i18n;
-    const cams = this._config.cameras.map((c) => (typeof c === 'string' ? c : c.entity));
-    const canDownload = (this._media === 'clip' || this._media === 'recording') && this._videoSrc && this._layout !== 'gallery';
+    const cams = this._camIds;
+    const canDownload = (this._media === 'clip' || this._media === 'recording') && this._videoSrc && this._view === 'live';
     const btn = (icon: string, title: string, active: boolean, onClick: () => void) =>
       html`<button class="mbtn ${active ? 'active' : ''}" title=${title} @click=${onClick}><ha-icon icon=${icon}></ha-icon></button>`;
     return html`
-      <div class="menu ${isStatic ? 'static' : 'overlay'}">
+      <div class="menu">
         <div class="cam-select">
           <button class="cam-btn" @click=${() => (this._camMenu = !this._camMenu)} ?disabled=${cams.length < 2}>
-            <ha-icon icon="mdi:cctv"></ha-icon>
-            <span>${this._config.title ?? this._camName(this._camera)}</span>
+            <i class="dot" style="background:${this._cam(this._camera)?.color ?? '#888'}"></i>
+            <span>${this._config.title ?? (this._view === 'overview' ? t.overview : this._camName(this._camera))}</span>
             ${cams.length > 1 ? html`<ha-icon class="chev" icon="mdi:chevron-down"></ha-icon>` : nothing}
           </button>
           ${this._camMenu
             ? html`<div class="cam-menu">
                 ${cams.map(
                   (c) => html`<button class=${c === this._camera ? 'active' : ''} @click=${() => this._setCamera(c)}>
-                    <i style="background:${this._api.camera(c)?.color ?? '#888'}"></i>${this._camName(c)}
+                    <i style="background:${this._cam(c)?.color ?? '#888'}"></i>${this._camName(c)}
+                    ${this._ongoingFor(c) ? html`<span class="ongo">●</span>` : nothing}
                   </button>`,
                 )}
               </div>`
             : nothing}
         </div>
         <div class="spacer"></div>
-        ${this._media !== 'live' || this._layout === 'gallery'
-          ? nothing
-          : html`<span class="live-badge"><i></i>LIVE</span>`}
-        ${btn('mdi:cctv', t.live, this._media === 'live' && this._layout === 'viewer', () => {
-          this._layout = 'viewer';
+        ${cams.length > 1
+          ? btn('mdi:view-grid-outline', t.overview, this._view === 'overview', () => {
+              this._goLive();
+              this._view = 'overview';
+            })
+          : nothing}
+        ${btn('mdi:cctv', t.live, this._view === 'live' && this._media === 'live', () => {
+          this._view = 'live';
           this._goLive();
         })}
-        ${btn('mdi:filmstrip-box-multiple', t.events, this._layout === 'gallery', () => {
-          this._layout = this._layout === 'gallery' ? 'viewer' : 'gallery';
-          if (this._layout === 'gallery' && this._galleryCam !== 'all') this._galleryCam = this._camera;
+        ${btn('mdi:filmstrip-box-multiple', t.events, this._view === 'gallery', () => {
+          this._view = this._view === 'gallery' ? 'live' : 'gallery';
         })}
-        ${btn('mdi:chart-gantt', t.timeline, this._layout === 'timeline', () => {
-          this._layout = this._layout === 'timeline' ? 'viewer' : 'timeline';
+        ${btn('mdi:timeline-clock-outline', t.toggle_timeline, this._showTimeline && this._view !== 'gallery', () => {
+          if (this._view === 'gallery') this._view = 'live';
+          else this._showTimeline = !this._showTimeline;
         })}
         ${canDownload
           ? html`<a class="mbtn" title=${t.download} href=${this._videoSrc!} download=${this._downloadName()} target="_blank" rel="noopener"
               ><ha-icon icon="mdi:download"></ha-icon
             ></a>`
           : nothing}
-        ${btn('mdi:fullscreen', t.fullscreen, false, () => this._toggleFullscreen())}
+        ${btn(this._fullscreen ? 'mdi:fullscreen-exit' : 'mdi:fullscreen', t.fullscreen, false, () => this._toggleFullscreen())}
       </div>
     `;
   }
 
+  private _renderGrid() {
+    const cams = this._camIds;
+    const n = cams.length;
+    const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+    const rows = Math.ceil(n / cols);
+    return html`<div class="grid-live" style="grid-template-columns:repeat(${cols},1fr);grid-template-rows:repeat(${rows},1fr)">
+      ${cams.map((c) => {
+        const ongoing = this._ongoingFor(c);
+        return html`<div class="gtile ${ongoing ? 'ongoing' : ''}" @click=${() => this._setCamera(c)}>
+          ${this._liveEl(c, true)}
+          <div class="glabel">
+            <i style="background:${this._cam(c)?.color}"></i>${this._camName(c)}
+            ${ongoing
+              ? ongoing.kinds.map((k) => html`<span class="kicon" style="--c:${KIND_COLOR[k]}"><ha-icon icon=${KIND_ICON[k]}></ha-icon></span>`)
+              : nothing}
+          </div>
+        </div>`;
+      })}
+    </div>`;
+  }
+
   private _renderMedia() {
     const t = this._i18n;
+    const cams = this._camIds;
     if (this._media === 'live') {
-      const el = this._liveEls.get(this._camera);
-      const cams = this._config.cameras.map((c) => (typeof c === 'string' ? c : c.entity));
       const idx = cams.indexOf(this._camera);
-      return html`<div class="live">${el ?? html`<div class="spinner"></div>`}</div>
+      const ongoing = this._ongoingFor(this._camera);
+      return html`<div class="live">${this._liveEl(this._camera, false)}</div>
+        <div class="info m-live">
+          <span class="live-badge"><i></i>LIVE</span>
+          ${this._camName(this._camera)}
+          ${ongoing
+            ? ongoing.kinds.map(
+                (k) => html`<span class="kchip ongoing" style="--c:${KIND_COLOR[k]}"><ha-icon icon=${KIND_ICON[k]}></ha-icon>${t.kind[k]}</span>`,
+              )
+            : nothing}
+        </div>
         ${cams.length > 1
           ? html`<button class="nav prev" title=${t.previous} @click=${() => this._setCamera(cams[(idx - 1 + cams.length) % cams.length])}>
                 <ha-icon icon="mdi:chevron-left"></ha-icon></button
@@ -648,6 +831,7 @@ export class UnifiProtectCard extends LitElement {
     return html`
       ${this._videoSrc && !this._videoError
         ? html`<video
+            class="main-video"
             src=${this._videoSrc}
             autoplay
             muted
@@ -676,17 +860,18 @@ export class UnifiProtectCard extends LitElement {
             ${i >= 0 && i < list.length - 1 ? html`<button class="nav next" title=${t.next} @click=${() => this._step(1)}><ha-icon icon="mdi:chevron-right"></ha-icon></button>` : nothing}
           `
         : nothing}
-      <div class="info ${this._media}">
-        <span class="dot" style="background:${this._api.camera(this._camera)?.color}"></span>
+      <div class="info m-${this._media}">
+        <span class="dot" style="background:${this._cam(this._camera)?.color}"></span>
         ${this._camName(this._camera)}
         ${startMs ? html` · ${this._dayLabel(startMs)} ${this._time(this._playhead ?? startMs, true)}` : nothing}
         ${this._media === 'clip' && ev
           ? html`${ev.kinds
               .filter((k) => k !== 'motion' || ev.kinds.length === 1)
-              .map((k) => html`<span class="kchip" style="--c:${KIND_COLOR[k]}"><ha-icon icon=${KIND_ICON[k]}></ha-icon>${this._i18n.kind[k]}</span>`)}
+              .map((k) => html`<span class="kchip" style="--c:${KIND_COLOR[k]}"><ha-icon icon=${KIND_ICON[k]}></ha-icon>${t.kind[k]}</span>`)}
               ${ev.detail && (ev.kinds.includes('vehicle') || ev.kinds.includes('audio')) ? html`<span class="detail">${ev.detail}</span>` : nothing}`
           : html`<span class="kchip rec"><ha-icon icon="mdi:record-rec"></ha-icon>${t.recording}</span>`}
       </div>
+      <button class="back-live" title=${t.live} @click=${() => this._goLive()}><span class="live-badge"><i></i>LIVE</span></button>
     `;
   }
 
@@ -696,21 +881,14 @@ export class UnifiProtectCard extends LitElement {
     const len = rec.segEnd - rec.segStart;
     const pos = this._playhead != null ? Math.min(1, Math.max(0, (this._playhead - rec.segStart) / len)) : 0;
     return html`
-      <div class="rec-controls" @pointerdown=${(e: Event) => e.stopPropagation()}>
+      <div class="rec-controls">
         <button title=${this._recPaused ? 'Play' : 'Pause'} @click=${this._recTogglePlay}>
           <ha-icon icon=${this._recPaused ? 'mdi:play' : 'mdi:pause'}></ha-icon>
         </button>
         <button title="-30s" @click=${() => this._recJump(-30)}><ha-icon icon="mdi:rewind-30"></ha-icon></button>
         <button title="+30s" @click=${() => this._recJump(30)}><ha-icon icon="mdi:fast-forward-30"></ha-icon></button>
         <span class="rc-time">${this._time(rec.segStart)}</span>
-        <input
-          type="range"
-          min="0"
-          max="1000"
-          .value=${String(Math.round(pos * 1000))}
-          @change=${this._recScrub}
-          aria-label=${t.recording}
-        />
+        <input type="range" min="0" max="1000" .value=${String(Math.round(pos * 1000))} @change=${this._recScrub} aria-label=${t.recording} />
         <span class="rc-time">${this._time(rec.segEnd)}</span>
         <button class="rate" title="Speed" @click=${this._recCycleRate}>${this._rate}×</button>
       </div>
@@ -719,20 +897,26 @@ export class UnifiProtectCard extends LitElement {
 
   private _renderCarousel() {
     const t = this._i18n;
-    const cam = this._api.camera(this._camera);
-    const events = this._cameraEvents(this._camera);
+    const scope = this._view === 'overview' ? 'all' : this._camera;
+    const cam = scope === 'all' ? undefined : this._cam(scope);
+    const events = this._cameraEvents(scope);
     return html`
-      <div class="carousel" @wheel=${(e: WheelEvent) => {
-        const el = e.currentTarget as HTMLElement;
-        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-          el.scrollLeft += e.deltaY;
-          e.preventDefault();
-        }
-      }}>
+      <div
+        class="carousel"
+        @wheel=${(e: WheelEvent) => {
+          const el = e.currentTarget as HTMLElement;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            el.scrollLeft += e.deltaY;
+            e.preventDefault();
+          }
+        }}
+      >
         ${this._ready && cam && !cam.protectId ? html`<div class="empty">${t.not_mapped}</div>` : nothing}
-        ${events.map((ev) => this._renderTile(ev, events, true))}
-        ${this._ready && !events.length && !this._loadingOlder && cam?.protectId ? html`<div class="empty">${t.no_events}</div>` : nothing}
-        ${!this._endReached ? html`<div class="sentinel h" data-sentinel="carousel">${this._loadingOlder ? html`<div class="spinner small"></div>` : nothing}</div>` : nothing}
+        ${events.slice(0, 400).map((ev) => this._renderTile(ev, events, true, scope === 'all'))}
+        ${this._ready && !events.length && !this._loadingOlder ? html`<div class="empty">${t.no_events}</div>` : nothing}
+        ${!this._endReached && events.length < 400
+          ? html`<div class="sentinel h" data-sentinel="carousel">${this._loadingOlder ? html`<div class="spinner small"></div>` : nothing}</div>`
+          : nothing}
       </div>
     `;
   }
@@ -741,16 +925,17 @@ export class UnifiProtectCard extends LitElement {
     const sel = this._event?.id === ev.id;
     const kinds = ev.kinds.filter((k) => k !== 'motion' || ev.kinds.length === 1);
     return html`
-      <div class="tile ${sel ? 'sel' : ''} ${compact ? 'compact' : ''}" data-id=${ev.id} @click=${() => this._playEvent(ev, list)}>
+      <div class="tile ${sel ? 'sel' : ''} ${compact ? 'compact' : ''} ${ev.ongoing ? 'ongoing' : ''}" data-id=${ev.id} @click=${() => this._playEvent(ev, list)}>
         <upc-thumb .path=${ev.thumb}></upc-thumb>
         <div class="tile-top">
+          ${ev.ongoing ? html`<span class="ongo-badge"><i></i>${this._i18n.ongoing}</span>` : nothing}
           <span class="kinds">
             ${kinds.map((k) => html`<span class="kicon" style="--c:${KIND_COLOR[k]}" title=${this._i18n.kind[k]}><ha-icon icon=${KIND_ICON[k]}></ha-icon></span>`)}
           </span>
         </div>
         <div class="tile-bottom">
-          <span class="time">${compact ? this._time(ev.start) : this._time(ev.start, true)}</span>
-          ${showCam ? html`<span class="cam"><i style="background:${this._api.camera(ev.camera)?.color}"></i>${this._camName(ev.camera)}</span>` : nothing}
+          <span class="time">${this._time(ev.start, !compact)}</span>
+          ${showCam ? html`<span class="cam"><i style="background:${this._cam(ev.camera)?.color}"></i>${this._camName(ev.camera)}</span>` : nothing}
           <span class="dur">${formatDuration(ev.end - ev.start)}</span>
         </div>
       </div>
@@ -760,9 +945,9 @@ export class UnifiProtectCard extends LitElement {
   private _renderFilters() {
     const t = this._i18n;
     const present = new Set<EventKind>();
-    for (const e of this._api.events.values()) e.kinds.forEach((k) => present.add(k));
+    for (const e of this._api.allEvents()) e.kinds.forEach((k) => present.add(k));
     const kinds = ALL_KINDS.filter((k) => present.has(k) || this._filters.has(k));
-    const cams = this._config.cameras.map((c) => (typeof c === 'string' ? c : c.entity));
+    const cams = this._camIds;
     return html`
       <div class="filters">
         ${cams.length > 1
@@ -772,7 +957,7 @@ export class UnifiProtectCard extends LitElement {
               </button>
               ${cams.map(
                 (c) => html`<button class="chip ${this._galleryCam === c ? 'on' : ''}" @click=${() => (this._galleryCam = c)}>
-                  <i style="background:${this._api.camera(c)?.color}"></i>${this._camName(c)}
+                  <i style="background:${this._cam(c)?.color}"></i>${this._camName(c)}
                 </button>`,
               )}
             </div>`
@@ -790,7 +975,7 @@ export class UnifiProtectCard extends LitElement {
 
   private _renderGallery() {
     const t = this._i18n;
-    const events = this._galleryEvents();
+    const events = this._cameraEvents(this._galleryCam);
     const groups: { label: string; items: ProtectEvent[] }[] = [];
     let lastKey = '';
     for (const ev of events) {
@@ -801,55 +986,51 @@ export class UnifiProtectCard extends LitElement {
       }
       groups[groups.length - 1].items.push(ev);
     }
-    const [aw, ah] = this._aspect().split('/').map((n) => parseFloat(n));
-    const h = this._width ? Math.max(420, (this._width * ah) / aw + 150) : 520;
-    const showCam = this._galleryCam === 'all' && this._config.cameras.length > 1;
-    const truncated = this._api.truncatedDays.size > 0;
+    const showCam = this._galleryCam === 'all' && this._camIds.length > 1;
     return html`
-      <div class="gallery" style="height:${h}px">
+      <div class="gallery">
         ${this._renderFilters()}
-        ${truncated ? html`<div class="warn small">${t.truncated}</div>` : nothing}
+        ${this._api.limitHit ? html`<div class="warn small"><ha-icon icon="mdi:information-outline"></ha-icon>${t.limit_hint}</div>` : nothing}
         ${groups.map(
           (g) => html`
             <div class="day-head">${g.label}<span>${g.items.length}</span></div>
-            <div class="grid">${g.items.map((ev) => this._renderTile(ev, events, false, showCam))}</div>
+            <div class="ggrid">${g.items.map((ev) => this._renderTile(ev, events, false, showCam))}</div>
           `,
         )}
         ${this._ready && !events.length && !this._loadingOlder ? html`<div class="empty big">${t.no_events}</div>` : nothing}
         ${this._endReached
           ? html`<div class="end">${t.end_reached}</div>`
           : html`<div class="sentinel" data-sentinel="gallery">
-              ${this._loadingOlder || !this._ready ? html`<div class="spinner small"></div>` : html`<button class="more" @click=${() => this._loadOlder()}>${t.load_more}</button>`}
+              ${this._loadingOlder || !this._ready
+                ? html`<div class="spinner small"></div>`
+                : html`<button class="more" @click=${() => this._loadOlder()}>${t.load_more}</button>`}
             </div>`}
       </div>
     `;
   }
 
-  private _renderTimeline(full: boolean) {
-    const rows: TimelineRow[] = (full ? this._api.cameras : this._api.cameras.filter((c) => c.entity === this._camera)).map((c) => ({
-      id: c.entity,
-      name: c.name,
-      color: c.color,
-    }));
-    if (!rows.length) {
-      rows.push({ id: this._camera, name: this._camName(this._camera), color: '#888' });
-    }
+  private _renderTimeline() {
+    const cams = this._laneCams();
+    const rows: TimelineRow[] = cams.map((c) => ({ id: c.entity, name: c.name, color: c.color }));
+    if (!rows.length) rows.push({ id: this._camera, name: this._camName(this._camera), color: '#888' });
     const ids = new Set(rows.map((r) => r.id));
     const events = this._api.sortedEvents((e) => ids.has(e.camera) && this._passesFilter(e));
     return html`
       <upc-timeline
-        class=${full ? 'full' : 'mini'}
         .rows=${rows}
         .events=${events}
-        .start=${this._tlStart}
+        .top=${this._tlTop}
         .span=${this._tlSpan}
+        .now=${this._now}
         .playhead=${this._playhead}
         .selected=${this._event?.id ?? null}
         .tz=${this._hass?.locale?.time_zone === 'server' ? this._hass.config.time_zone : undefined}
         .i18n=${this._i18n}
         .previewFn=${this._previewFn}
-        ?compact=${!full}
+        .laneToggle=${this._view !== 'overview' && this._camIds.length > 1}
+        .allLanes=${this._allLanes}
         @range-changed=${this._onRangeChanged}
+        @toggle-lanes=${() => (this._allLanes = !this._allLanes)}
         @event-click=${(e: CustomEvent) => this._playEvent(e.detail.event, events)}
         @seek=${(e: CustomEvent) => this._playRecording(e.detail.camera, e.detail.time)}
       ></upc-timeline>
@@ -867,5 +1048,4 @@ if (!customElements.get('unifi-protect-card')) customElements.define('unifi-prot
   name: 'UniFi Protect Card',
   description: 'Browse UniFi Protect events, recordings and timeline (Frigate-card style).',
   preview: false,
-  documentationURL: 'https://github.com/your-github/unifi-protect-card',
 });

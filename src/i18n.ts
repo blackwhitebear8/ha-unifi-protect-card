@@ -26,6 +26,11 @@ const en = {
   truncated: 'Some days hit the event limit of the integration (option "max_media").',
   no_cameras: 'Add at least one UniFi Protect camera entity under "cameras".',
   recording: 'Recording',
+  overview: 'Overview',
+  ongoing: 'Ongoing',
+  toggle_timeline: 'Timeline',
+  limit_hint:
+    'The UniFi Protect integration loads max. 1000 events per day; later ones are shown from sensor history (snapshot thumbnails). Raise "max_media" in the integration options for full thumbnails.',
 } as const;
 
 type Strings = { [K in keyof typeof en]: string };
@@ -56,6 +61,11 @@ const nl: Strings = {
   truncated: 'Sommige dagen bereikten de limiet van de integratie (optie "max_media").',
   no_cameras: 'Voeg minstens één UniFi Protect camera-entiteit toe onder "cameras".',
   recording: 'Opname',
+  overview: 'Overzicht',
+  ongoing: 'Bezig',
+  toggle_timeline: 'Tijdlijn',
+  limit_hint:
+    'De UniFi Protect-integratie laadt max. 1000 gebeurtenissen per dag; latere worden via sensorhistorie getoond (snapshot als miniatuur). Verhoog "Maximum aantal te laden gebeurtenissen" in de integratie-opties voor volledige miniaturen.',
 };
 
 const kindsEn: Record<EventKind, string> = {
